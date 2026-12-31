@@ -2,8 +2,6 @@ package com.geminiworkspace.pioverlay.ui
 
 import android.Manifest
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -25,17 +23,22 @@ import com.geminiworkspace.pioverlay.data.ConfigStore
 import com.geminiworkspace.pioverlay.data.PiOverlayConfig
 import com.geminiworkspace.pioverlay.service.GeminiFocusAccessibilityService
 import com.geminiworkspace.pioverlay.service.PiOverlayService
+import com.geminiworkspace.pioverlay.shizuku.ShizukuHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import rikka.shizuku.Shizuku
 
 class MainActivity : Activity() {
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var configStore: ConfigStore
     private lateinit var tester: ActivityStreamClient
 
+    private lateinit var shizukuStatusView: TextView
+    private lateinit var shizukuAuthBtn: Button
+    private lateinit var shizukuEnableA11yBtn: Button
     private lateinit var a11yStatusView: TextView
     private lateinit var nodeProbeView: TextView
     private lateinit var overlayStatusView: TextView
@@ -46,12 +49,35 @@ class MainActivity : Activity() {
     private lateinit var statusBanner: TextView
     private lateinit var toggleFallbackBtn: Button
 
+    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        runOnUiThread { refreshStatus() }
+    }
+    private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        runOnUiThread { refreshStatus() }
+    }
+    private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode == ShizukuHelper.REQUEST_CODE) {
+            runOnUiThread {
+                statusBanner.text = if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                    "Shizuku permission granted! Tap \"Auto-Enable Accessibility via Shizuku\"."
+                } else {
+                    "Shizuku permission denied."
+                }
+                refreshStatus()
+            }
+        }
+    }
+
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configStore = ConfigStore(this)
         tester = ActivityStreamClient(uiScope)
+
+        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+        Shizuku.addBinderDeadListener(binderDeadListener)
+        Shizuku.addRequestPermissionResultListener(permissionResultListener)
 
         val cfg = configStore.load()
         val p = OverlayPalette.forContext(this)
@@ -69,44 +95,72 @@ class MainActivity : Activity() {
         })
 
         root.addView(TextView(this).apply {
-            text = "No-root, no-repack TYPE_ACCESSIBILITY_OVERLAY with scroll anchor tracking & viewport clipping over Gemini APK."
+            text = "No-root, no-repack TYPE_ACCESSIBILITY_OVERLAY with Shizuku API, scroll anchor tracking & viewport clipping over Gemini APK."
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTextColor(p.muted)
-            setPadding(0, dp(4), 0, dp(16))
+            setPadding(0, dp(4), 0, dp(14))
         })
 
-        // Primary recommended mode: Accessibility Overlay (no SYSTEM_ALERT_WINDOW needed)
-        a11yStatusView = TextView(this).apply {
+        // Shizuku section
+        shizukuStatusView = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, dp(4), 0, dp(6))
+        }
+        root.addView(shizukuStatusView)
+
+        val shizukuRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        shizukuAuthBtn = Button(this).apply {
+            text = "Request Shizuku"
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+            setOnClickListener {
+                statusBanner.text = ShizukuHelper.requestPermission()
+                refreshStatus()
+            }
+        }
+        shizukuEnableA11yBtn = Button(this).apply {
+            text = "Auto-Enable A11y"
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                statusBanner.text = "Enabling Accessibility via Shizuku…"
+                uiScope.launch {
+                    val res = ShizukuHelper.enableAccessibilityViaShizuku(this@MainActivity)
+                    statusBanner.text = res.fold(
+                        onSuccess = { out ->
+                            if (out.startsWith("OK")) {
+                                "Shizuku enabled Accessibility! Open Gemini APK now."
+                            } else {
+                                "Shizuku result: $out"
+                            }
+                        },
+                        onFailure = { err -> "Shizuku failed: ${err.message}" },
+                    )
+                    refreshStatus()
+                }
+            }
+        }
+        shizukuRow.addView(shizukuAuthBtn)
+        shizukuRow.addView(shizukuEnableA11yBtn)
+        root.addView(shizukuRow)
+
+        // Accessibility manual fallback
+        a11yStatusView = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(0, dp(12), 0, dp(6))
         }
         root.addView(a11yStatusView)
 
         root.addView(Button(this).apply {
-            text = "1. Open Accessibility Settings (Recommended)"
+            text = "Open Accessibility Settings (Manual)"
             setOnClickListener {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         })
 
-        // Shizuku / ADB helper for Android 13+ restricted settings & auto-enable
-        val componentName = "$packageName/${GeminiFocusAccessibilityService::class.java.name}"
-        val adbScript = buildString {
-            appendLine("appops set $packageName ACCESS_RESTRICTED_SETTINGS allow")
-            appendLine("settings put secure enabled_accessibility_services $componentName")
-            append("settings put secure accessibility_enabled 1")
-        }
-
-        root.addView(Button(this).apply {
-            text = "Copy Shizuku / ADB Auto-Enable Commands"
-            setOnClickListener {
-                val cm = getSystemService(ClipboardManager::class.java)
-                cm.setPrimaryClip(ClipData.newPlainText("shizuku_enable", adbScript))
-                statusBanner.text = "Copied Shizuku/ADB commands (unlocks Android 13+ restricted settings & enables Accessibility)."
-            }
-        })
-
-        // Live DOM / Node Probe readout (Step 1 verification)
+        // Live DOM / Node Probe readout
         nodeProbeView = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.MONOSPACE
@@ -275,6 +329,9 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        Shizuku.removeBinderReceivedListener(binderReceivedListener)
+        Shizuku.removeBinderDeadListener(binderDeadListener)
+        Shizuku.removeRequestPermissionResultListener(permissionResultListener)
         uiScope.cancel()
         super.onDestroy()
     }
@@ -287,11 +344,24 @@ class MainActivity : Activity() {
     )
 
     private fun refreshStatus() {
+        val shizuku = ShizukuHelper.currentStatus()
+        shizukuStatusView.text = when {
+            !shizuku.binderAlive -> "Shizuku: Not running (start Shizuku app first)"
+            shizuku.preV11 -> "Shizuku: Unsupported (< v11)"
+            shizuku.permissionGranted -> {
+                val mode = if (shizuku.uid == 0) "Root (UID 0)" else "ADB (UID ${shizuku.uid ?: 2000})"
+                "Shizuku: Authorized · $mode"
+            }
+            else -> "Shizuku: Running — tap Request Shizuku to authorize"
+        }
+        shizukuAuthBtn.isEnabled = shizuku.binderAlive && !shizuku.permissionGranted
+        shizukuEnableA11yBtn.isEnabled = shizuku.binderAlive && shizuku.permissionGranted
+
         val a11yOn = GeminiFocusAccessibilityService.isServiceConnected.value
         a11yStatusView.text = if (a11yOn) {
             "Accessibility Overlay (TYPE_ACCESSIBILITY_OVERLAY): ACTIVE — open Gemini APK"
         } else {
-            "Accessibility Overlay: OFF (recommended — no SYSTEM_ALERT_WINDOW needed)"
+            "Accessibility Overlay: OFF (use Auto-Enable A11y via Shizuku or open Settings)"
         }
 
         val canDraw = Settings.canDrawOverlays(this)
