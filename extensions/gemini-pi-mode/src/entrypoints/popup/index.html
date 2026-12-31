@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Gemini Workspace Pi Mode</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="hdr">
+        <div>
+          <h1>Gemini Pi Mode</h1>
+          <p class="sub">Local MCP &amp; subagent trace overlay</p>
+        </div>
+        <label class="switch" title="Enable or disable Pi Mode">
+          <input id="enabled" type="checkbox" />
+          <span class="slider"></span>
+        </label>
+      </header>
+
+      <form id="config-form" class="form">
+        <div class="field">
+          <label for="serverUrl">Server URL</label>
+          <input id="serverUrl" type="url" placeholder="http://127.0.0.1:7676" required />
+          <div class="presets">
+            <button type="button" class="pill" data-url="http://127.0.0.1:7676">Prod :7676</button>
+            <button type="button" class="pill" data-url="http://127.0.0.1:7677">Dev :7677</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="readToken">Read-Only Activity Token</label>
+          <input id="readToken" type="password" placeholder="activityReadToken from auth.json" autocomplete="off" />
+        </div>
+
+        <div id="status" class="status" hidden></div>
+
+        <div class="actions">
+          <button type="button" id="test-btn" class="btn-secondary">Test</button>
+          <button type="submit" class="btn-primary">Save</button>
+        </div>
+      </form>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

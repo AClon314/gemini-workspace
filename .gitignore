@@ -1,5 +1,7 @@
 node_modules/
 dist/
+.output/
+.wxt/
 releases/
 .devspace-dev/
 .env

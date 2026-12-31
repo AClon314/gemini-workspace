@@ -1,0 +1,21 @@
+{
+  "name": "@gemini-workspace/gemini-pi-mode-ext",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wxt",
+    "build": "wxt build -b chrome",
+    "build:chrome": "wxt build -b chrome",
+    "build:firefox": "wxt build -b firefox",
+    "build:all": "wxt build -b chrome && wxt build -b firefox",
+    "prepare": "wxt prepare"
+  },
+  "dependencies": {
+    "@gemini-workspace/pi-mode-core": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.3",
+    "wxt": "^0.21.4"
+  }
+}
