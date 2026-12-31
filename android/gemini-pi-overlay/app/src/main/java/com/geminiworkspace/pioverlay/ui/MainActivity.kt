@@ -75,10 +75,6 @@ class MainActivity : Activity() {
         configStore = ConfigStore(this)
         tester = ActivityStreamClient(uiScope)
 
-        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
-        Shizuku.addBinderDeadListener(binderDeadListener)
-        Shizuku.addRequestPermissionResultListener(permissionResultListener)
-
         val cfg = configStore.load()
         val p = OverlayPalette.forContext(this)
         val helper = OverlayViewBuilder(this)
@@ -310,6 +306,11 @@ class MainActivity : Activity() {
 
         setContentView(ScrollView(this).apply { addView(root) })
 
+        // Register Shizuku listeners AFTER all views are initialized (sticky callback fires immediately!)
+        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+        Shizuku.addBinderDeadListener(binderDeadListener)
+        Shizuku.addRequestPermissionResultListener(permissionResultListener)
+
         uiScope.launch {
             GeminiFocusAccessibilityService.isServiceConnected.collect { refreshStatus() }
         }
@@ -344,6 +345,7 @@ class MainActivity : Activity() {
     )
 
     private fun refreshStatus() {
+        if (!::toggleFallbackBtn.isInitialized) return
         val shizuku = ShizukuHelper.currentStatus()
         shizukuStatusView.text = when {
             !shizuku.binderAlive -> "Shizuku: Not running (start Shizuku app first)"
