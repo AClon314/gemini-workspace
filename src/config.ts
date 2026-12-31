@@ -33,7 +33,14 @@ export interface ServerConfig {
   skills: { enabled: boolean; paths: string[] };
   codeMode: { enabled: boolean };
   ui: { enabled: boolean };
-  activity: { enabled: boolean; maxCalls: number };
+  activity: {
+    enabled: boolean;
+    maxCalls: number;
+    readToken?: string;
+    allowedOrigins: string[];
+    eventBufferSize: number;
+    sseHeartbeatMs: number;
+  };
   logging: LoggingConfig;
 }
 
@@ -126,6 +133,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     activity: {
       enabled: stored.activity.enabled,
       maxCalls: stored.activity.maxCalls,
+      readToken: parseOptionalSecret(
+        env.GEMINI_WORKSPACE_ACTIVITY_READ_TOKEN ?? files.auth.activityReadToken,
+      ),
+      allowedOrigins: Array.from(new Set(stored.activity.allowedOrigins.map((o) => o.trim()).filter(Boolean))),
+      eventBufferSize: stored.activity.eventBufferSize,
+      sseHeartbeatMs: stored.activity.sseHeartbeatMs,
     },
     logging: {
       ...stored.logging,
@@ -154,6 +167,15 @@ function parseRequiredSecret(value: string | undefined): string {
   }
   if (secret.length < 16) {
     throw new Error("OAuth owner token must be at least 16 characters long.");
+  }
+  return secret;
+}
+
+function parseOptionalSecret(value: string | undefined): string | undefined {
+  const secret = value?.trim();
+  if (!secret) return undefined;
+  if (secret.length < 16) {
+    throw new Error("Activity read token must be at least 16 characters long.");
   }
   return secret;
 }

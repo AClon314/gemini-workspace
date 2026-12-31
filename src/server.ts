@@ -91,7 +91,7 @@ export async function createServer(
     : undefined;
 
   const activityStore = config.activity.enabled || config.ui.enabled
-    ? new ActivityStore(config.stateDir, config.activity.maxCalls)
+    ? new ActivityStore(config.stateDir, config.activity.maxCalls, config.activity.eventBufferSize)
     : undefined;
 
   const discoveredSkills = discoverLocalSkills(config.skills);
@@ -121,6 +121,9 @@ export async function createServer(
       WORKSPACE_WEB_PATH,
       createActivityWebRouter({
         ownerToken: config.oauth.ownerToken,
+        activityReadToken: config.activity.readToken,
+        allowedOrigins: config.activity.allowedOrigins,
+        sseHeartbeatMs: config.activity.sseHeartbeatMs,
         activity: activityStore,
         activeMcpSessions: () => bridge.activeSessionCount(),
       }),
@@ -196,6 +199,18 @@ export async function createServer(
         const { name, arguments: rawToolArgs } = callReq.params;
         const toolArgs = rawToolArgs as Record<string, unknown> | undefined;
         const t0 = Date.now();
+        let activityCallId: number | undefined;
+        if (config.activity.enabled && activityStore) {
+          try {
+            activityCallId = activityStore.startCall({
+              mcpSessionId: incomingSessionId,
+              tool: name,
+              args: toolArgs,
+            }).id;
+          } catch {
+            // Activity journaling must never fail a primary tool call.
+          }
+        }
         let result: BridgeToolCallResult;
         try {
           if (codeMode?.isCodeModeTool(name)) {
@@ -232,14 +247,22 @@ export async function createServer(
             const outputText = result.content
               .map((c) => (c.type === "text" ? c.text : `[${c.type}]`))
               .join("\n");
-            activityStore.recordCall({
-              mcpSessionId: incomingSessionId,
-              tool: name,
-              args: toolArgs,
-              outputText,
-              durationMs,
-              isError: Boolean(result.isError),
-            });
+            if (activityCallId !== undefined) {
+              activityStore.finishCall(activityCallId, {
+                outputText,
+                durationMs,
+                isError: Boolean(result.isError),
+              });
+            } else {
+              activityStore.recordCall({
+                mcpSessionId: incomingSessionId,
+                tool: name,
+                args: toolArgs,
+                outputText,
+                durationMs,
+                isError: Boolean(result.isError),
+              });
+            }
           } catch {
             // Activity journaling must never fail a primary tool call.
           }

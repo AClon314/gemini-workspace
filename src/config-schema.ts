@@ -54,6 +54,11 @@ const uiConfigSchema = z.object({
 const activityConfigSchema = z.object({
   enabled: z.boolean().default(true),
   maxCalls: z.number().int().min(50).max(10_000).default(500),
+  allowedOrigins: z.array(
+    z.string().trim().min(1).refine((v) => v !== "*", "Wildcard '*' is not allowed in activity.allowedOrigins"),
+  ).default([]),
+  eventBufferSize: z.number().int().min(50).max(5_000).default(500),
+  sseHeartbeatMs: z.number().int().min(5_000).max(60_000).default(15_000),
 }).passthrough().prefault({});
 
 const loggingConfigSchema = z.object({

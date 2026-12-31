@@ -11,6 +11,7 @@ import { createServer } from "./server.js";
 import { shutdownHttpServer } from "./server-shutdown.js";
 import { discoverLocalSkills } from "./skills.js";
 import {
+  generateActivityReadToken,
   generateOwnerToken,
   loadGeminiWorkspaceFiles,
   setGeminiWorkspaceConfigValue,
@@ -114,12 +115,22 @@ function runInit(args: string[]): void {
     setGeminiWorkspaceConfigValue(["server", "publicBaseUrl"], publicUrl);
   }
 
-  if (!files.auth.ownerToken) {
-    const token = generateOwnerToken();
-    const authPath = writeGeminiWorkspaceAuth({ ownerToken: token });
-    console.log(`Generated owner token in ${authPath}`);
+  const nextAuth = { ...files.auth };
+  let authChanged = false;
+  if (!nextAuth.ownerToken) {
+    nextAuth.ownerToken = generateOwnerToken();
+    authChanged = true;
+    console.log(`Generated owner token in ${files.authPath}`);
   } else {
     console.log(`Existing owner token preserved in ${files.authPath}`);
+  }
+  if (!nextAuth.activityReadToken) {
+    nextAuth.activityReadToken = generateActivityReadToken();
+    authChanged = true;
+    console.log(`Generated read-only activity token in ${files.authPath}`);
+  }
+  if (authChanged) {
+    writeGeminiWorkspaceAuth(nextAuth);
   }
 }
 

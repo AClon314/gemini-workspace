@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import express, { type Request, type Response, type Router } from "express";
-import type { ActivityStore } from "./activity-store.js";
+import type { ActivityEvent, ActivityStore } from "./activity-store.js";
 
 export const WORKSPACE_WEB_PATH = "/web";
 const SESSION_COOKIE = "gemini_workspace_web_session";
@@ -10,15 +10,28 @@ const MAX_FAILED_LOGINS = 10;
 
 export interface ActivityWebOptions {
   ownerToken: string;
+  activityReadToken?: string;
+  allowedOrigins?: string[];
+  sseHeartbeatMs?: number;
   activity: ActivityStore;
   activeMcpSessions: () => number;
 }
 
 export function createActivityWebRouter(options: ActivityWebOptions): Router {
-  const { ownerToken, activity, activeMcpSessions } = options;
+  const {
+    ownerToken,
+    activityReadToken,
+    allowedOrigins = [],
+    sseHeartbeatMs = 15_000,
+    activity,
+    activeMcpSessions,
+  } = options;
   const router = express.Router();
   const webSessions = new Map<string, number>();
   const failedTimestamps: number[] = [];
+  const allowedOriginSet = new Set(
+    allowedOrigins.map((o) => o.trim()).filter((o) => o.length > 0 && o !== "*"),
+  );
 
   router.use(express.urlencoded({ extended: false, limit: "32kb" }));
 
@@ -30,12 +43,54 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     next();
   });
 
-  const isAuthenticated = (req: Request): boolean => {
+  const isCookieAuthenticated = (req: Request): boolean => {
     const token = parseCookie(req.header("cookie"), SESSION_COOKIE);
     if (!token) return false;
     const expiresAt = webSessions.get(token);
     if (!expiresAt || expiresAt < Date.now()) {
       webSessions.delete(token);
+      return false;
+    }
+    return true;
+  };
+
+  const isReadTokenAuthenticated = (req: Request): boolean => {
+    if (!activityReadToken) return false;
+    const authHeader = req.header("authorization");
+    if (!authHeader) return false;
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    if (!match) return false;
+    return safeEquals(match[1]!.trim(), activityReadToken);
+  };
+
+  const checkApiOrigin = (req: Request, res: Response): boolean => {
+    const origin = req.header("origin")?.trim();
+    if (!origin) return true;
+
+    const sameOrigin = `${isHttpsRequest(req) ? "https" : "http"}://${req.header("host") ?? ""}`;
+    if (origin === sameOrigin) {
+      return true;
+    }
+
+    if (allowedOriginSet.has(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Authorization, Last-Event-ID");
+      return true;
+    }
+
+    res.status(403).json({ error: "Origin not allowed" });
+    return false;
+  };
+
+  const checkApiAuth = (req: Request, res: Response): boolean => {
+    if (typeof req.query.token === "string" && req.query.token.length > 0) {
+      res.status(400).json({ error: "Token in URL query is not allowed; use Authorization header or session cookie." });
+      return false;
+    }
+    if (!isCookieAuthenticated(req) && !isReadTokenAuthenticated(req)) {
+      res.status(401).json({ error: "Unauthorized" });
       return false;
     }
     return true;
@@ -78,23 +133,109 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     res.redirect(303, `${WORKSPACE_WEB_PATH}/`);
   });
 
+  router.options(["/api/calls", "/api/events"], (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    res.status(204).end();
+  });
+
   router.get("/api/calls", (req, res) => {
-    if (!isAuthenticated(req)) {
-      res.status(401).json({ error: "Unauthorized" });
-      return;
-    }
+    if (!checkApiOrigin(req, res)) return;
+    if (!checkApiAuth(req, res)) return;
+
     const sessionFilter = typeof req.query.session === "string" && req.query.session
       ? req.query.session
       : undefined;
     res.json({
       activeSessions: activeMcpSessions(),
+      latestEventId: activity.latestEventId(),
       sessions: activity.listSessions(),
       calls: activity.listCalls({ mcpSessionId: sessionFilter, limit: 150 }),
     });
   });
 
+  router.get("/api/events", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    if (!checkApiAuth(req, res)) return;
+
+    const sessionFilter = typeof req.query.session === "string" && req.query.session
+      ? req.query.session
+      : undefined;
+
+    res.status(200);
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    const writeEvent = (event: ActivityEvent): void => {
+      if (sessionFilter && event.mcpSessionId && event.mcpSessionId !== sessionFilter) {
+        return;
+      }
+      if (res.writableEnded || res.destroyed) return;
+      res.write(`id: ${event.eventId}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    };
+
+    const rawLastEventId = req.header("last-event-id")?.trim();
+    if (rawLastEventId) {
+      const parsedLastId = Number.parseInt(rawLastEventId, 10);
+      if (Number.isInteger(parsedLastId) && String(parsedLastId) === rawLastEventId) {
+        const replay = activity.replaySince(parsedLastId);
+        if (replay.resyncRequired) {
+          res.write(
+            `event: resync\ndata: ${JSON.stringify({
+              reason: "buffer_gap",
+              latestEventId: activity.latestEventId(),
+            })}\n\n`,
+          );
+        } else {
+          for (const missed of replay.events) {
+            writeEvent(missed);
+          }
+        }
+      } else {
+        res.write(
+          `event: resync\ndata: ${JSON.stringify({
+            reason: "invalid_last_event_id",
+            latestEventId: activity.latestEventId(),
+          })}\n\n`,
+        );
+      }
+    }
+
+    res.write(
+      `event: ready\ndata: ${JSON.stringify({
+        latestEventId: activity.latestEventId(),
+        activeSessions: activeMcpSessions(),
+      })}\n\n`,
+    );
+
+    const unsubscribe = activity.subscribe(writeEvent);
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(": ping\n\n");
+    }, sseHeartbeatMs);
+    heartbeat.unref?.();
+
+    let cleanedUp = false;
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      clearInterval(heartbeat);
+      unsubscribe();
+      unsubClose();
+      if (!res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+    };
+
+    const unsubClose = activity.onClose(cleanup);
+    req.once("close", cleanup);
+    res.once("close", cleanup);
+  });
+
   router.get(["/", ""], (req, res) => {
-    if (!isAuthenticated(req)) {
+    if (!isCookieAuthenticated(req)) {
       res.status(200).type("html").send(renderLoginHtml());
       return;
     }
@@ -189,19 +330,21 @@ function renderDashboardHtml(data: {
     ...data.sessions.map((s) => {
       const active = data.selectedSession === s.mcpSessionId ? "active" : "";
       const short = s.mcpSessionId === "stateless" ? "stateless" : s.mcpSessionId.slice(0, 8);
-      return `<a class="chip ${active}" href="${WORKSPACE_WEB_PATH}/?session=${encodeURIComponent(s.mcpSessionId)}">${esc(short)} (${s.callCount}${s.errorCount ? ` · ${s.errorCount} err` : ""})</a>`;
+      return `<a class="chip ${active}" href="${WORKSPACE_WEB_PATH}/?session=${encodeURIComponent(s.mcpSessionId)}">${esc(short)} (${s.callCount}${s.runningCount ? ` · ${s.runningCount} run` : ""}${s.errorCount ? ` · ${s.errorCount} err` : ""})</a>`;
     }),
   ].join("");
 
   const rows = data.calls.length === 0
     ? `<p class="empty">No tool calls recorded yet.</p>`
     : data.calls
-        .map(
-          (c) => `<details class="call ${c.isError ? "err" : ""}">
+        .map((c) => {
+          const badgeClass = c.status === "running" ? "run" : c.isError ? "bad" : "ok";
+          const badgeText = c.status === "running" ? "RUN" : c.isError ? "ERR" : "OK";
+          return `<details class="call ${c.isError ? "err" : c.status === "running" ? "run" : ""}">
   <summary>
-    <span class="badge ${c.isError ? "bad" : "ok"}">${c.isError ? "ERR" : "OK"}</span>
+    <span class="badge ${badgeClass}">${badgeText}</span>
     <strong class="tool">${esc(c.tool)}</strong>
-    <span class="meta">session <code>${esc(c.mcpSessionId.slice(0, 8))}</code> · ${c.durationMs} ms · ${esc(c.createdAt.replace("T", " ").slice(0, 19))}Z</span>
+    <span class="meta">session <code>${esc(c.mcpSessionId.slice(0, 8))}</code> · ${c.status === "running" ? "running" : `${c.durationMs} ms`} · ${esc(c.createdAt.replace("T", " ").slice(0, 19))}Z</span>
   </summary>
   <div class="payload">
     <div class="lbl">Arguments</div>
@@ -209,8 +352,8 @@ function renderDashboardHtml(data: {
     <div class="lbl">Output Preview</div>
     <pre>${esc(c.outputPreview)}</pre>
   </div>
-</details>`,
-        )
+</details>`;
+        })
         .join("\n");
 
   return `<!doctype html>
@@ -231,10 +374,12 @@ function renderDashboardHtml(data: {
     .chip.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
     details.call { margin-bottom: 8px; border: 1px solid #1f2937; border-radius: 10px; background: #111827; overflow: hidden; }
     details.call.err { border-color: #7f1d1d; }
+    details.call.run { border-color: #1d4ed8; }
     summary { display: flex; align-items: center; gap: 10px; padding: 11px 14px; cursor: pointer; list-style: none; }
     .badge { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 5px; }
     .badge.ok { background: #064e3b; color: #6ee7b7; }
     .badge.bad { background: #7f1d1d; color: #fca5a5; }
+    .badge.run { background: #1e3a8a; color: #93c5fd; }
     .tool { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; }
     .meta { margin-left: auto; color: #94a3b8; font-size: 12px; }
     .payload { padding: 12px 14px; border-top: 1px solid #1f2937; background: #030712; }

@@ -56,12 +56,16 @@ export function migrateDatabase(sqlite: SqliteDatabase): void {
       create table if not exists mcp_activity_calls (
         id integer primary key autoincrement,
         created_at text not null,
+        updated_at text,
         mcp_session_id text not null,
+        parent_mcp_session_id text,
+        agent_id text,
         tool text not null,
         args_json text not null,
         output_preview text not null,
         duration_ms integer not null,
-        is_error integer not null default 0
+        is_error integer not null default 0,
+        status text not null default 'ok'
       );
 
       create index if not exists mcp_activity_calls_session_idx
@@ -76,6 +80,41 @@ export function migrateDatabase(sqlite: SqliteDatabase): void {
       sqlite
         .prepare("insert into devspace_schema_migrations (version, name, applied_at) values (?, ?, ?)")
         .run(2, "oauth-state", new Date().toISOString());
+    }
+
+    const existingCols = new Set(
+      (sqlite.prepare("pragma table_info(mcp_activity_calls)").all() as Array<{ name: string }>)
+        .map((c) => c.name),
+    );
+    if (!existingCols.has("status")) {
+      sqlite.exec("alter table mcp_activity_calls add column status text not null default 'ok'");
+    }
+    if (!existingCols.has("updated_at")) {
+      sqlite.exec("alter table mcp_activity_calls add column updated_at text");
+    }
+    if (!existingCols.has("parent_mcp_session_id")) {
+      sqlite.exec("alter table mcp_activity_calls add column parent_mcp_session_id text");
+    }
+    if (!existingCols.has("agent_id")) {
+      sqlite.exec("alter table mcp_activity_calls add column agent_id text");
+    }
+
+    const hasActivityLifecycleMigration = sqlite
+      .prepare("select 1 from devspace_schema_migrations where version = 3")
+      .get();
+
+    if (!hasActivityLifecycleMigration) {
+      sqlite.exec(`
+        update mcp_activity_calls
+        set status = 'error'
+        where is_error != 0 and status = 'ok';
+        update mcp_activity_calls
+        set updated_at = created_at
+        where updated_at is null;
+      `);
+      sqlite
+        .prepare("insert into devspace_schema_migrations (version, name, applied_at) values (?, ?, ?)")
+        .run(3, "activity-lifecycle", new Date().toISOString());
     }
   }, "immediate");
 }

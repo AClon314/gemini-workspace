@@ -50,7 +50,13 @@ function buildConfig(root: string, codeModeEnabled: boolean): ServerConfig {
     skills: { enabled: false, paths: [] },
     codeMode: { enabled: codeModeEnabled },
     ui: { enabled: false },
-    activity: { enabled: false, maxCalls: 200 },
+    activity: {
+      enabled: false,
+      maxCalls: 200,
+      allowedOrigins: [],
+      eventBufferSize: 200,
+      sseHeartbeatMs: 15_000,
+    },
     logging: {
       level: "error",
       format: "json",

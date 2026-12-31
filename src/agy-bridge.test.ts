@@ -130,6 +130,9 @@ test(
       activity: {
         enabled: true,
         maxCalls: 200,
+        allowedOrigins: [],
+        eventBufferSize: 200,
+        sseHeartbeatMs: 15_000,
       },
       logging: {
         level: "error",
