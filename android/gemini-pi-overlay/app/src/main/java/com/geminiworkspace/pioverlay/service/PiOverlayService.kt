@@ -13,7 +13,6 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.geminiworkspace.pioverlay.data.ActivityStreamClient
 import com.geminiworkspace.pioverlay.data.ConfigStore
-import com.geminiworkspace.pioverlay.data.PiOverlayConfig
 import com.geminiworkspace.pioverlay.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,23 +21,27 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
+/**
+ * Fallback standalone overlay service using TYPE_APPLICATION_OVERLAY when the user
+ * prefers not to enable AccessibilityService (shows always-on without scroll anchoring).
+ */
 class PiOverlayService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var configStore: ConfigStore
     private lateinit var streamClient: ActivityStreamClient
     private lateinit var overlayController: OverlayController
-    private val activeConfig = MutableStateFlow(PiOverlayConfig())
 
     override fun onCreate() {
         super.onCreate()
         configStore = ConfigStore(this)
         streamClient = ActivityStreamClient(serviceScope)
-        overlayController = OverlayController(this) {
-            stopSelf()
-        }
+        overlayController = OverlayController(
+            context = this,
+            useAccessibilityOverlay = false,
+            onRequestStop = { stopSelf() },
+        )
 
         ensureNotificationChannel()
         val notification = buildNotification()
@@ -53,22 +56,7 @@ class PiOverlayService : Service() {
         }
 
         _isRunning.value = true
-
-        serviceScope.launch {
-            combine(
-                activeConfig,
-                GeminiFocusAccessibilityService.isServiceConnected,
-                GeminiFocusAccessibilityService.foregroundPackage,
-            ) { cfg, accessibilityOn, fgPkg ->
-                if (!cfg.onlyOverGemini || !accessibilityOn) {
-                    true
-                } else {
-                    GeminiFocusAccessibilityService.isTargetGeminiPackage(fgPkg, cfg.includeGoogleApp)
-                }
-            }.collect { shouldShow ->
-                overlayController.setVisible(shouldShow)
-            }
-        }
+        overlayController.setVisible(true)
 
         serviceScope.launch {
             streamClient.state.collect { uiState ->
@@ -83,9 +71,7 @@ class PiOverlayService : Service() {
             return START_NOT_STICKY
         }
 
-        val cfg = configStore.load()
-        activeConfig.value = cfg
-        streamClient.start(cfg)
+        streamClient.start(configStore.load())
         return START_STICKY
     }
 
@@ -103,10 +89,10 @@ class PiOverlayService : Service() {
         val mgr = getSystemService(NotificationManager::class.java)
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Gemini Pi Overlay",
+            "Gemini Pi Overlay (Fallback)",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Keeps the Gemini MCP pseudo-overlay connected."
+            description = "Fallback always-on overlay when Accessibility mode is off."
             setShowBadge(false)
         }
         mgr.createNotificationChannel(channel)
@@ -128,8 +114,8 @@ class PiOverlayService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Gemini Pi Overlay active")
-            .setContentText("Shows over Gemini when MCP tool calls run")
+            .setContentTitle("Gemini Pi Overlay (Fallback)")
+            .setContentText("Showing always-on MCP trace overlay")
             .setOngoing(true)
             .setContentIntent(openIntent)
             .addAction(0, "Stop", stopIntent)
@@ -145,8 +131,7 @@ class PiOverlayService : Service() {
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
         fun start(context: Context) {
-            val intent = Intent(context, PiOverlayService::class.java)
-            context.startForegroundService(intent)
+            context.startForegroundService(Intent(context, PiOverlayService::class.java))
         }
 
         fun stop(context: Context) {

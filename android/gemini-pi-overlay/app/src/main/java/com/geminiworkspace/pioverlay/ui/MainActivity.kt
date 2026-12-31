@@ -2,8 +2,11 @@ package com.geminiworkspace.pioverlay.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -33,14 +36,15 @@ class MainActivity : Activity() {
     private lateinit var configStore: ConfigStore
     private lateinit var tester: ActivityStreamClient
 
-    private lateinit var overlayStatusView: TextView
     private lateinit var a11yStatusView: TextView
+    private lateinit var nodeProbeView: TextView
+    private lateinit var overlayStatusView: TextView
     private lateinit var serverUrlInput: EditText
     private lateinit var readTokenInput: EditText
     private lateinit var onlyOverGeminiCheck: CheckBox
     private lateinit var includeGoogleAppCheck: CheckBox
     private lateinit var statusBanner: TextView
-    private lateinit var toggleServiceBtn: Button
+    private lateinit var toggleFallbackBtn: Button
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -65,50 +69,66 @@ class MainActivity : Activity() {
         })
 
         root.addView(TextView(this).apply {
-            text = "Pseudo-overlay showing live Gemini Workspace MCP & subagent traces over the Gemini app."
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            text = "No-root, no-repack TYPE_ACCESSIBILITY_OVERLAY with scroll anchor tracking & viewport clipping over Gemini APK."
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTextColor(p.muted)
             setPadding(0, dp(4), 0, dp(16))
         })
 
-        // Permissions section
-        overlayStatusView = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(0, dp(4), 0, dp(6))
-        }
-        root.addView(overlayStatusView)
-
-        root.addView(Button(this).apply {
-            text = "1. Grant Overlay Permission"
-            setOnClickListener {
-                startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName"),
-                    ),
-                )
-            }
-        })
-
+        // Primary recommended mode: Accessibility Overlay (no SYSTEM_ALERT_WINDOW needed)
         a11yStatusView = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(0, dp(12), 0, dp(6))
+            setPadding(0, dp(4), 0, dp(6))
         }
         root.addView(a11yStatusView)
 
         root.addView(Button(this).apply {
-            text = "2. Enable Gemini Foreground Detector (Optional)"
+            text = "1. Open Accessibility Settings (Recommended)"
             setOnClickListener {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         })
+
+        // Shizuku / ADB helper for Android 13+ restricted settings & auto-enable
+        val componentName = "$packageName/${GeminiFocusAccessibilityService::class.java.name}"
+        val adbScript = buildString {
+            appendLine("appops set $packageName ACCESS_RESTRICTED_SETTINGS allow")
+            appendLine("settings put secure enabled_accessibility_services $componentName")
+            append("settings put secure accessibility_enabled 1")
+        }
+
+        root.addView(Button(this).apply {
+            text = "Copy Shizuku / ADB Auto-Enable Commands"
+            setOnClickListener {
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm.setPrimaryClip(ClipData.newPlainText("shizuku_enable", adbScript))
+                statusBanner.text = "Copied Shizuku/ADB commands (unlocks Android 13+ restricted settings & enables Accessibility)."
+            }
+        })
+
+        // Live DOM / Node Probe readout (Step 1 verification)
+        nodeProbeView = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.MONOSPACE
+            setTextColor(p.muted)
+            background = helper.roundedBg(p.codeBg, p.border, 10)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(12)
+            }
+        }
+        root.addView(nodeProbeView)
 
         // Server config
         root.addView(TextView(this).apply {
             text = "Server URL"
             setTextColor(p.muted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, dp(18), 0, dp(4))
+            setPadding(0, dp(6), 0, dp(4))
         })
 
         serverUrlInput = EditText(this).apply {
@@ -123,7 +143,7 @@ class MainActivity : Activity() {
             text = "Read-Only Activity Token (activityReadToken)"
             setTextColor(p.muted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, dp(12), 0, dp(4))
+            setPadding(0, dp(10), 0, dp(4))
         })
 
         readTokenInput = EditText(this).apply {
@@ -154,27 +174,21 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(12)
-                bottomMargin = dp(12)
+                topMargin = dp(10)
+                bottomMargin = dp(10)
             }
             text = "Ready"
         }
         root.addView(statusBanner)
 
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-
-        btnRow.addView(Button(this).apply {
-            text = "Save & Test"
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
-            }
+        root.addView(Button(this).apply {
+            text = "Save, Apply & Test Connection"
             setOnClickListener {
                 val next = readFormConfig()
                 configStore.save(next)
+                GeminiFocusAccessibilityService.notifyConfigChanged()
                 if (next.readToken.isBlank()) {
-                    statusBanner.text = "Please enter activityReadToken first."
+                    statusBanner.text = "Saved. Enter activityReadToken to connect."
                     return@setOnClickListener
                 }
                 statusBanner.text = "Testing ${next.normalizedServerUrl}…"
@@ -182,7 +196,7 @@ class MainActivity : Activity() {
                     val result = tester.testConnection(next)
                     statusBanner.text = result.fold(
                         onSuccess = { snap ->
-                            "Connected · ${snap.activeSessions} active session(s), ${snap.calls.size} recent call(s)"
+                            "Connected · ${snap.activeSessions} live session(s), ${snap.calls.size} recent call(s)"
                         },
                         onFailure = { err ->
                             "Connection failed: ${err.message}"
@@ -192,35 +206,66 @@ class MainActivity : Activity() {
             }
         })
 
-        toggleServiceBtn = Button(this).apply {
+        // Fallback mode: standalone SYSTEM_ALERT_WINDOW without Accessibility
+        overlayStatusView = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(p.muted)
+            setPadding(0, dp(16), 0, dp(6))
+        }
+        root.addView(overlayStatusView)
+
+        val fallbackRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        fallbackRow.addView(Button(this).apply {
+            text = "Grant Overlay"
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+            setOnClickListener {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName"),
+                    ),
+                )
+            }
+        })
+
+        toggleFallbackBtn = Button(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 if (PiOverlayService.isRunning.value) {
                     PiOverlayService.stop(this@MainActivity)
-                    statusBanner.text = "Overlay stopped."
+                    statusBanner.text = "Fallback overlay stopped."
                 } else {
                     if (!Settings.canDrawOverlays(this@MainActivity)) {
-                        statusBanner.text = "Grant Overlay Permission first."
+                        statusBanner.text = "Grant Overlay permission first for fallback mode."
                         return@setOnClickListener
                     }
                     configStore.save(readFormConfig())
                     requestNotificationPermissionIfNeeded()
                     PiOverlayService.start(this@MainActivity)
-                    statusBanner.text = "Overlay service started. Open Gemini to see it."
+                    statusBanner.text = "Fallback always-on overlay started."
                 }
                 refreshStatus()
             }
         }
-        btnRow.addView(toggleServiceBtn)
-        root.addView(btnRow)
+        fallbackRow.addView(toggleFallbackBtn)
+        root.addView(fallbackRow)
 
         setContentView(ScrollView(this).apply { addView(root) })
 
         uiScope.launch {
-            PiOverlayService.isRunning.collect { refreshStatus() }
+            GeminiFocusAccessibilityService.isServiceConnected.collect { refreshStatus() }
         }
         uiScope.launch {
-            GeminiFocusAccessibilityService.isServiceConnected.collect { refreshStatus() }
+            GeminiFocusAccessibilityService.lastNodeDebug.collect { info ->
+                nodeProbeView.text = "DOM Probe: $info"
+            }
+        }
+        uiScope.launch {
+            PiOverlayService.isRunning.collect { refreshStatus() }
         }
     }
 
@@ -242,21 +287,16 @@ class MainActivity : Activity() {
     )
 
     private fun refreshStatus() {
-        val canDraw = Settings.canDrawOverlays(this)
-        overlayStatusView.text = if (canDraw) {
-            "Overlay permission: Granted"
-        } else {
-            "Overlay permission: Required"
-        }
-
         val a11yOn = GeminiFocusAccessibilityService.isServiceConnected.value
         a11yStatusView.text = if (a11yOn) {
-            "Gemini foreground detector: Active (shows only over Gemini)"
+            "Accessibility Overlay (TYPE_ACCESSIBILITY_OVERLAY): ACTIVE — open Gemini APK"
         } else {
-            "Gemini foreground detector: Off (overlay stays visible everywhere when started)"
+            "Accessibility Overlay: OFF (recommended — no SYSTEM_ALERT_WINDOW needed)"
         }
 
-        toggleServiceBtn.text = if (PiOverlayService.isRunning.value) "Stop Overlay" else "Start Overlay"
+        val canDraw = Settings.canDrawOverlays(this)
+        overlayStatusView.text = "Fallback mode (no Accessibility): Overlay permission ${if (canDraw) "Granted" else "Not granted"}"
+        toggleFallbackBtn.text = if (PiOverlayService.isRunning.value) "Stop Fallback" else "Start Fallback"
     }
 
     private fun requestNotificationPermissionIfNeeded() {
