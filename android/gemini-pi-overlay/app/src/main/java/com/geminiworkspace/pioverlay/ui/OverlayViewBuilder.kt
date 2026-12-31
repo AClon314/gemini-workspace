@@ -1,0 +1,458 @@
+package com.geminiworkspace.pioverlay.ui
+
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import com.geminiworkspace.pioverlay.data.ActivityCallRecord
+import com.geminiworkspace.pioverlay.data.CallStatus
+import com.geminiworkspace.pioverlay.data.ClusterView
+import com.geminiworkspace.pioverlay.data.ConnectionState
+import com.geminiworkspace.pioverlay.data.SessionClusterer
+import com.geminiworkspace.pioverlay.data.StreamUiState
+import org.json.JSONObject
+
+data class OverlayPalette(
+    val surface: Int,
+    val tonal: Int,
+    val card: Int,
+    val border: Int,
+    val text: Int,
+    val muted: Int,
+    val accent: Int,
+    val accentSoft: Int,
+    val accentText: Int,
+    val ok: Int,
+    val okSoft: Int,
+    val err: Int,
+    val errSoft: Int,
+    val warn: Int,
+    val codeBg: Int,
+) {
+    companion object {
+        fun forContext(context: Context): OverlayPalette {
+            val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+            return if (night) {
+                OverlayPalette(
+                    surface = Color.parseColor("#EE1E1F20"),
+                    tonal = Color.parseColor("#FF282A2C"),
+                    card = Color.parseColor("#FF242628"),
+                    border = Color.parseColor("#FF3C4043"),
+                    text = Color.parseColor("#FFE3E3E3"),
+                    muted = Color.parseColor("#FF9AA0A6"),
+                    accent = Color.parseColor("#FFA8C7FA"),
+                    accentSoft = Color.parseColor("#FF0842A0"),
+                    accentText = Color.parseColor("#FFD3E3FD"),
+                    ok = Color.parseColor("#FF6DD58C"),
+                    okSoft = Color.parseColor("#FF133822"),
+                    err = Color.parseColor("#FFF2B8B5"),
+                    errSoft = Color.parseColor("#FF4C1B18"),
+                    warn = Color.parseColor("#FFFDD663"),
+                    codeBg = Color.parseColor("#FF131314"),
+                )
+            } else {
+                OverlayPalette(
+                    surface = Color.parseColor("#F5FFFFFF"),
+                    tonal = Color.parseColor("#FFF0F4F9"),
+                    card = Color.parseColor("#FFF8FAFD"),
+                    border = Color.parseColor("#FFDDE3EA"),
+                    text = Color.parseColor("#FF1F1F1F"),
+                    muted = Color.parseColor("#FF5F6368"),
+                    accent = Color.parseColor("#FF0B57D0"),
+                    accentSoft = Color.parseColor("#FFD3E3FD"),
+                    accentText = Color.parseColor("#FF041E49"),
+                    ok = Color.parseColor("#FF146C2E"),
+                    okSoft = Color.parseColor("#FFE6F4EA"),
+                    err = Color.parseColor("#FFB3261E"),
+                    errSoft = Color.parseColor("#FFFCE8E6"),
+                    warn = Color.parseColor("#FFB06000"),
+                    codeBg = Color.parseColor("#FFF1F3F4"),
+                )
+            }
+        }
+    }
+}
+
+class OverlayViewBuilder(private val context: Context) {
+    private val density = context.resources.displayMetrics.density
+    private fun dp(v: Int): Int = (v * density).toInt()
+
+    fun roundedBg(fillColor: Int, strokeColor: Int? = null, radiusDp: Int = 16): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusDp * density
+            setColor(fillColor)
+            if (strokeColor != null) {
+                setStroke(dp(1), strokeColor)
+            }
+        }
+
+    fun dotView(color: Int, sizeDp: Int = 8): View = View(context).apply {
+        val sz = dp(sizeDp)
+        layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+        }
+    }
+
+    fun buildPill(
+        state: StreamUiState,
+        cluster: ClusterView,
+        onToggleExpand: () -> Unit,
+        onClose: () -> Unit,
+    ): LinearLayout {
+        val p = OverlayPalette.forContext(context)
+        val dotColor = when {
+            cluster.runningCallCount > 0 -> p.accent
+            state.connectionState == ConnectionState.CONNECTED -> p.ok
+            state.connectionState == ConnectionState.CONNECTING || state.connectionState == ConnectionState.RECONNECTING -> p.warn
+            else -> p.err
+        }
+
+        val latest = state.calls.firstOrNull()
+        val label = when {
+            state.connectionState == ConnectionState.UNAUTHORIZED -> "Pi · Token needed"
+            state.connectionState == ConnectionState.ERROR -> "Pi · Offline"
+            state.connectionState == ConnectionState.RECONNECTING || state.connectionState == ConnectionState.CONNECTING -> "Pi · Connecting…"
+            cluster.runningCallCount > 0 -> "${cluster.runningCallCount} run · ${latest?.tool ?: "MCP"}"
+            cluster.lanes.size > 1 -> "${cluster.lanes.size} sessions · ${latest?.tool ?: "idle"}"
+            latest != null -> "${latest.tool} · ${SessionClusterer.formatDuration(latest.durationMs)}"
+            else -> "Pi Mode · Live"
+        }
+
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(p.surface, p.border, 24)
+            elevation = dp(6).toFloat()
+            setPadding(dp(12), dp(8), dp(8), dp(8))
+
+            addView(dotView(dotColor, 8))
+
+            addView(TextView(context).apply {
+                text = label
+                setTextColor(p.text)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                maxWidth = dp(200)
+                setPadding(dp(8), 0, dp(8), 0)
+                setOnClickListener { onToggleExpand() }
+            })
+
+            addView(TextView(context).apply {
+                text = "✕"
+                setTextColor(p.muted)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(6), dp(2), dp(6), dp(2))
+                setOnClickListener { onClose() }
+            })
+        }
+    }
+
+    fun buildDrawer(
+        state: StreamUiState,
+        cluster: ClusterView,
+        showAllSessions: Boolean,
+        expandedCallId: Long?,
+        onCollapse: () -> Unit,
+        onPinSession: (String?) -> Unit,
+        onShowAll: () -> Unit,
+        onToggleCall: (Long) -> Unit,
+    ): LinearLayout {
+        val p = OverlayPalette.forContext(context)
+        val screenWidth = context.resources.displayMetrics.widthPixels
+        val screenHeight = context.resources.displayMetrics.heightPixels
+        val drawerWidth = minOf(dp(360), (screenWidth * 0.92f).toInt())
+        val maxBodyHeight = (screenHeight * 0.48f).toInt()
+
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(p.surface, p.border, 20)
+            elevation = dp(10).toFloat()
+            layoutParams = ViewGroup.LayoutParams(drawerWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+
+            // Header
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(11), dp(10), dp(11))
+
+                addView(TextView(context).apply {
+                    text = "Pi Mode Trace"
+                    setTextColor(p.text)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+
+                addView(statusPill(state.connectionState, p))
+
+                addView(TextView(context).apply {
+                    text = "▾"
+                    setTextColor(p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                    setPadding(dp(10), dp(2), dp(6), dp(2))
+                    setOnClickListener { onCollapse() }
+                })
+            })
+
+            // Subagent / session lanes strip
+            if (cluster.lanes.isNotEmpty()) {
+                val laneRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(dp(12), 0, dp(12), dp(8))
+                }
+
+                val followActive = !cluster.isPinned && !showAllSessions
+                laneRow.addView(chipButton("Latest", followActive, p) { onPinSession(null) })
+                laneRow.addView(chipButton("All (${state.calls.size})", showAllSessions, p) { onShowAll() })
+
+                for (lane in cluster.lanes.take(8)) {
+                    val active = !showAllSessions && cluster.focusedSessionId == lane.mcpSessionId
+                    val suffix = if (lane.runningCount > 0) " · ${lane.runningCount}⚡" else " (${lane.callCount})"
+                    val pinMark = if (cluster.isPinned && active) "📌 " else ""
+                    laneRow.addView(chipButton("$pinMark${lane.shortId}$suffix", active, p) {
+                        onPinSession(if (cluster.isPinned && active) null else lane.mcpSessionId)
+                    })
+                }
+
+                addView(HorizontalScrollView(context).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(laneRow)
+                })
+            }
+
+            // Error / Auth banner
+            if (state.lastError != null && state.connectionState != ConnectionState.CONNECTED) {
+                addView(TextView(context).apply {
+                    text = state.lastError
+                    setTextColor(p.err)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    background = roundedBg(p.errSoft, null, 12)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { setMargins(dp(12), 0, dp(12), dp(8)) }
+                })
+            }
+
+            // Calls list
+            val visibleCalls = if (showAllSessions || cluster.focusedSessionId == null) {
+                state.calls
+            } else {
+                state.calls.filter { it.mcpSessionId == cluster.focusedSessionId }
+            }
+
+            val listContainer = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, dp(12), dp(12))
+            }
+
+            if (visibleCalls.isEmpty()) {
+                listContainer.addView(TextView(context).apply {
+                    text = if (state.connectionState == ConnectionState.CONNECTED) {
+                        "Connected — waiting for Gemini MCP tool calls."
+                    } else {
+                        "No tool calls yet."
+                    }
+                    setTextColor(p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(20), dp(12), dp(20))
+                })
+            } else {
+                for (call in visibleCalls.take(30)) {
+                    listContainer.addView(
+                        buildCallCard(call, expandedCallId == call.id, p) { onToggleCall(call.id) },
+                    )
+                }
+            }
+
+            addView(ScrollView(context).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    // Constrain height so the pseudo-overlay never covers the whole Gemini screen
+                    height = minOf(maxBodyHeight, ViewGroup.LayoutParams.WRAP_CONTENT)
+                }
+                addView(listContainer)
+            })
+        }
+    }
+
+    private fun statusPill(conn: ConnectionState, p: OverlayPalette): TextView {
+        val (label, bg, fg) = when (conn) {
+            ConnectionState.CONNECTED -> Triple("Live", p.okSoft, p.ok)
+            ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> Triple("Sync…", p.tonal, p.warn)
+            ConnectionState.UNAUTHORIZED -> Triple("Auth", p.errSoft, p.err)
+            ConnectionState.ERROR -> Triple("Offline", p.errSoft, p.err)
+            ConnectionState.IDLE -> Triple("Idle", p.tonal, p.muted)
+        }
+        return TextView(context).apply {
+            text = label
+            setTextColor(fg)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            background = roundedBg(bg, null, 12)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+        }
+    }
+
+    private fun chipButton(label: String, active: Boolean, p: OverlayPalette, onClick: () -> Unit): TextView =
+        TextView(context).apply {
+            text = label
+            setTextColor(if (active) p.accentText else p.text)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            background = roundedBg(if (active) p.accentSoft else p.tonal, null, 16)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener { onClick() }
+        }
+
+    private fun buildCallCard(
+        call: ActivityCallRecord,
+        expanded: Boolean,
+        p: OverlayPalette,
+        onClick: () -> Unit,
+    ): LinearLayout {
+        val borderColor = when (call.status) {
+            CallStatus.RUNNING -> p.accent
+            CallStatus.ERROR -> p.err
+            CallStatus.OK -> p.border
+        }
+        val (badgeText, badgeBg, badgeFg) = when (call.status) {
+            CallStatus.RUNNING -> Triple("RUN", p.accentSoft, p.accentText)
+            CallStatus.ERROR -> Triple("ERR", p.errSoft, p.err)
+            CallStatus.OK -> Triple("OK", p.okSoft, p.ok)
+        }
+
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(p.card, borderColor, 14)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(6) }
+
+            // Summary row
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setOnClickListener { onClick() }
+
+                addView(TextView(context).apply {
+                    text = badgeText
+                    setTextColor(badgeFg)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    background = roundedBg(badgeBg, null, 6)
+                    setPadding(dp(6), dp(2), dp(6), dp(2))
+                })
+
+                val hint = SessionClusterer.extractArgHint(call.argsJson)
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = dp(8)
+                        marginEnd = dp(8)
+                    }
+                    addView(TextView(context).apply {
+                        text = call.tool
+                        setTextColor(p.text)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                        typeface = Typeface.MONOSPACE
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                    if (hint.isNotEmpty()) {
+                        addView(TextView(context).apply {
+                            text = hint
+                            setTextColor(p.muted)
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                            typeface = Typeface.MONOSPACE
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        })
+                    }
+                })
+
+                addView(TextView(context).apply {
+                    text = if (call.status == CallStatus.RUNNING) "running" else SessionClusterer.formatDuration(call.durationMs)
+                    setTextColor(p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                })
+            })
+
+            if (expanded) {
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), 0, dp(10), dp(10))
+
+                    addView(codeSection("ARGUMENTS", prettyJson(call.argsJson), p))
+                    val out = call.outputPreview.ifBlank {
+                        if (call.status == CallStatus.RUNNING) "(running…)" else "(empty)"
+                    }
+                    addView(codeSection("OUTPUT PREVIEW", out.take(1_200), p))
+                })
+            }
+        }
+    }
+
+    private fun codeSection(title: String, body: String, p: OverlayPalette): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(6) }
+
+            addView(TextView(context).apply {
+                text = title
+                setTextColor(p.muted)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                typeface = Typeface.DEFAULT_BOLD
+            })
+
+            addView(TextView(context).apply {
+                text = body
+                setTextColor(p.text)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                typeface = Typeface.MONOSPACE
+                background = roundedBg(p.codeBg, null, 8)
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(3) }
+            })
+        }
+
+    private fun prettyJson(raw: String): String = try {
+        JSONObject(raw).toString(2)
+    } catch (_: Exception) {
+        raw
+    }
+}

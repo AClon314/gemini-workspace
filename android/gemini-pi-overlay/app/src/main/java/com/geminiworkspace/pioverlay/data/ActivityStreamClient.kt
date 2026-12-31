@@ -1,0 +1,239 @@
+package com.geminiworkspace.pioverlay.data
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.math.min
+import kotlin.math.pow
+
+data class StreamUiState(
+    val connectionState: ConnectionState = ConnectionState.IDLE,
+    val lastError: String? = null,
+    val activeSessions: Int = 0,
+    val latestEventId: Long = 0L,
+    val calls: List<ActivityCallRecord> = emptyList(),
+)
+
+class HttpStatusException(val code: Int, message: String) : Exception(message)
+
+class ActivityStreamClient(
+    private val scope: CoroutineScope,
+) {
+    private val _state = MutableStateFlow(StreamUiState())
+    val state: StateFlow<StreamUiState> = _state.asStateFlow()
+
+    private var streamJob: Job? = null
+    @Volatile
+    private var currentConn: HttpURLConnection? = null
+
+    fun start(config: PiOverlayConfig) {
+        stop()
+        val token = config.readToken.trim()
+        if (token.isEmpty()) {
+            _state.update {
+                it.copy(
+                    connectionState = ConnectionState.UNAUTHORIZED,
+                    lastError = "Set read-only activityReadToken in app settings.",
+                )
+            }
+            return
+        }
+
+        val baseUrl = config.normalizedServerUrl
+        streamJob = scope.launch(Dispatchers.IO) {
+            var attempt = 0
+            while (isActive) {
+                _state.update {
+                    it.copy(
+                        connectionState = if (attempt == 0) ConnectionState.CONNECTING else ConnectionState.RECONNECTING,
+                        lastError = null,
+                    )
+                }
+
+                try {
+                    val snapshot = fetchCallsSync(baseUrl, token)
+                    applySnapshot(snapshot)
+                    attempt = 0
+
+                    openSseSync(baseUrl, token, _state.value.latestEventId) { frame ->
+                        handleFrame(frame, baseUrl, token)
+                    }
+                } catch (e: HttpStatusException) {
+                    if (e.code == 401 || e.code == 403) {
+                        _state.update {
+                            it.copy(
+                                connectionState = ConnectionState.UNAUTHORIZED,
+                                lastError = "Auth rejected (HTTP ${e.code})",
+                            )
+                        }
+                        return@launch
+                    }
+                    _state.update {
+                        it.copy(
+                            connectionState = ConnectionState.ERROR,
+                            lastError = e.message ?: "HTTP ${e.code}",
+                        )
+                    }
+                } catch (e: Exception) {
+                    if (!isActive) return@launch
+                    _state.update {
+                        it.copy(
+                            connectionState = ConnectionState.ERROR,
+                            lastError = e.message ?: "Disconnected",
+                        )
+                    }
+                }
+
+                if (!isActive) return@launch
+                val backoffMs = min(15_000L, (1_000.0 * 2.0.pow(attempt.coerceAtMost(5))).toLong())
+                attempt += 1
+                _state.update { it.copy(connectionState = ConnectionState.RECONNECTING) }
+                delay(backoffMs)
+            }
+        }
+    }
+
+    fun stop() {
+        streamJob?.cancel()
+        streamJob = null
+        try {
+            currentConn?.disconnect()
+        } catch (_: Exception) {
+        }
+        currentConn = null
+        _state.update { it.copy(connectionState = ConnectionState.IDLE) }
+    }
+
+    suspend fun testConnection(config: PiOverlayConfig): Result<ActivitySnapshot> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                fetchCallsSync(config.normalizedServerUrl, config.readToken.trim())
+            }
+        }
+
+    private fun fetchCallsSync(baseUrl: String, token: String): ActivitySnapshot {
+        val conn = (URL("$baseUrl/web/api/calls").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 12_000
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw HttpStatusException(code, "HTTP $code ${conn.responseMessage}")
+            }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return ActivitySnapshot.fromJson(body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private suspend fun openSseSync(
+        baseUrl: String,
+        token: String,
+        lastEventId: Long,
+        onFrame: (SseFrame) -> Unit,
+    ) {
+        val conn = (URL("$baseUrl/web/api/events").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 45_000
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Accept", "text/event-stream")
+            if (lastEventId > 0L) {
+                setRequestProperty("Last-Event-ID", lastEventId.toString())
+            }
+        }
+        currentConn = conn
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw HttpStatusException(code, "HTTP $code ${conn.responseMessage}")
+            }
+            _state.update { it.copy(connectionState = ConnectionState.CONNECTED, lastError = null) }
+
+            val parser = SseParser()
+            BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                while (currentCoroutineContext().isActive) {
+                    val line = reader.readLine() ?: break
+                    val frame = parser.feedLine(line)
+                    if (frame != null) {
+                        onFrame(frame)
+                    }
+                }
+            }
+        } finally {
+            if (currentConn === conn) currentConn = null
+            conn.disconnect()
+        }
+    }
+
+    private fun handleFrame(frame: SseFrame, baseUrl: String, token: String) {
+        when (frame.event) {
+            "ready" -> {
+                val obj = runCatching { JSONObject(frame.data) }.getOrNull() ?: return
+                val latest = obj.optLong("latestEventId", 0L)
+                val active = obj.optInt("activeSessions", 0)
+                _state.update {
+                    it.copy(
+                        connectionState = ConnectionState.CONNECTED,
+                        activeSessions = active,
+                        latestEventId = maxOf(it.latestEventId, latest),
+                        lastError = null,
+                    )
+                }
+            }
+            "resync" -> {
+                runCatching { fetchCallsSync(baseUrl, token) }.onSuccess { applySnapshot(it) }
+            }
+            "call.started", "call.finished" -> {
+                val obj = runCatching { JSONObject(frame.data) }.getOrNull() ?: return
+                val eventId = obj.optLong("eventId", 0L)
+                val callObj = obj.optJSONObject("call") ?: return
+                val record = ActivityCallRecord.fromJson(callObj)
+                _state.update { current ->
+                    val merged = LinkedHashMap<Long, ActivityCallRecord>()
+                    merged[record.id] = record
+                    for (existing in current.calls) {
+                        if (!merged.containsKey(existing.id)) {
+                            merged[existing.id] = existing
+                        }
+                    }
+                    val sorted = merged.values.sortedByDescending { it.id }.take(150)
+                    current.copy(
+                        latestEventId = maxOf(current.latestEventId, eventId),
+                        calls = sorted,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applySnapshot(snapshot: ActivitySnapshot) {
+        _state.update { current ->
+            current.copy(
+                activeSessions = snapshot.activeSessions,
+                latestEventId = maxOf(current.latestEventId, snapshot.latestEventId),
+                calls = snapshot.calls.sortedByDescending { it.id }.take(150),
+                lastError = null,
+            )
+        }
+    }
+}
