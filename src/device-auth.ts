@@ -231,6 +231,42 @@ export class DeviceAuthManager {
     return true;
   }
 
+  getSessionKeyId(token: string): string | null {
+    if (!this.validateSessionToken(token)) return null;
+    return this.sessions.get(token)?.keyId ?? null;
+  }
+
+  listDevices(): Array<{ keyId: string; label: string; createdAt: string }> {
+    this.refreshDevicesIfNeeded();
+    return [...this.cachedDevices.values()].map((d) => ({
+      keyId: d.keyId,
+      label: d.label,
+      createdAt: d.createdAt || (d as unknown as { addedAt?: string }).addedAt || "",
+    }));
+  }
+
+  revokeDevice(keyId: string): boolean {
+    const target = keyId.trim();
+    if (!target) return false;
+    const current = loadDevicesFromDisk(this.filePath);
+    const next = current.filter((d) => d.keyId !== target);
+    if (next.length === current.length) {
+      return false;
+    }
+    mkdirSync(dirname(this.filePath), { recursive: true });
+    const payload: AuthorizedDevicesFile = { version: 1, devices: next };
+    writeFileSync(this.filePath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+    this.cachedMtimeMs = -1;
+    this.refreshDevicesIfNeeded();
+    for (const [tok, sess] of this.sessions) {
+      if (sess.keyId === target) this.sessions.delete(tok);
+    }
+    for (const [id, ch] of this.challenges) {
+      if (ch.keyId === target) this.challenges.delete(id);
+    }
+    return true;
+  }
+
   revokeSessionToken(token: string): void {
     this.sessions.delete(token);
   }

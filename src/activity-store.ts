@@ -269,6 +269,29 @@ export class ActivityStore {
     };
   }
 
+  pruneOlderThanDays(days: number, nowMs = Date.now()): { deletedCalls: number; deletedBindings: number } {
+    const clampedDays = Math.max(0, Math.min(3650, Math.floor(days)));
+    let deletedCalls = 0;
+    if (clampedDays === 0) {
+      const res = this.database.sqlite.prepare("delete from mcp_activity_calls").run();
+      deletedCalls = Number(res.changes ?? 0);
+    } else {
+      const cutoff = new Date(nowMs - clampedDays * MS_PER_DAY).toISOString();
+      const res = this.pruneByAgeStmt.run(cutoff);
+      deletedCalls = Number(res.changes ?? 0);
+    }
+    const orphanRes = this.pruneOrphanBindingsStmt.run();
+    const deletedBindings = Number(orphanRes.changes ?? 0);
+    if (deletedCalls > 0) {
+      try {
+        this.database.sqlite.exec("VACUUM");
+      } catch {
+        // VACUUM is best-effort
+      }
+    }
+    return { deletedCalls, deletedBindings };
+  }
+
   startCall(entry: {
     mcpSessionId: string | undefined;
     tool: string;

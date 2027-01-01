@@ -55,6 +55,23 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     next();
   });
 
+  const getAuthenticatedKeyId = (req: Request): string | null => {
+    const cookieTok = parseCookie(req.header("cookie"), SESSION_COOKIE);
+    if (cookieTok) {
+      const k = deviceAuth.getSessionKeyId(cookieTok);
+      if (k) return k;
+    }
+    const authHeader = req.header("authorization");
+    if (authHeader) {
+      const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+      if (match) {
+        const k = deviceAuth.getSessionKeyId(match[1]!.trim());
+        if (k) return k;
+      }
+    }
+    return null;
+  };
+
   const isCookieAuthenticated = (req: Request): boolean => {
     const token = parseCookie(req.header("cookie"), SESSION_COOKIE);
     if (!token) return false;
@@ -112,7 +129,7 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     res.redirect(303, `${SPACE_WEB_PATH}/`);
   });
 
-  router.options(["/api/calls", "/api/events", "/api/bindings", "/api/kill-all", "/api/mcp/inspect", "/api/auth/challenge", "/api/auth/verify"], (req, res) => {
+  router.options(["/api/calls", "/api/events", "/api/bindings", "/api/kill-all", "/api/mcp/inspect", "/api/devices", "/api/devices/revoke", "/api/prune", "/api/auth/challenge", "/api/auth/verify"], (req, res) => {
     if (!checkApiOrigin(req, res)) return;
     res.status(204).end();
   });
@@ -283,6 +300,58 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
       instructions: payload.instructions,
       toolCount: payload.tools.length,
       tools: payload.tools,
+    });
+  });
+
+  router.get("/api/devices", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    if (!checkApiAuth(req, res)) return;
+
+    res.json({
+      ok: true,
+      currentKeyId: getAuthenticatedKeyId(req),
+      devices: deviceAuth.listDevices(),
+    });
+  });
+
+  router.post("/api/devices/revoke", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    if (!checkApiAuth(req, res)) return;
+
+    const keyId = String((req.body as { keyId?: unknown } | undefined)?.keyId ?? "").trim();
+    if (!keyId) {
+      res.status(400).json({ error: "Missing keyId" });
+      return;
+    }
+    const currentKeyId = getAuthenticatedKeyId(req);
+    if (currentKeyId && keyId === currentKeyId) {
+      res.status(400).json({ error: "Cannot revoke the currently active device key." });
+      return;
+    }
+    const revoked = deviceAuth.revokeDevice(keyId);
+    if (!revoked) {
+      res.status(404).json({ error: "Device key not found" });
+      return;
+    }
+    res.json({ ok: true, revoked: true, keyId });
+  });
+
+  router.post("/api/prune", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    if (!checkApiAuth(req, res)) return;
+
+    const rawDays = (req.body as { days?: unknown } | undefined)?.days;
+    const days = typeof rawDays === "number" ? rawDays : Number.parseInt(String(rawDays ?? ""), 10);
+    if (!Number.isFinite(days) || days < 0 || days > 3650) {
+      res.status(400).json({ error: "Provide days as an integer between 0 and 3650 (0 clears all)." });
+      return;
+    }
+    const result = activity.pruneOlderThanDays(days);
+    res.json({
+      ok: true,
+      days: Math.floor(days),
+      deletedCalls: result.deletedCalls,
+      deletedBindings: result.deletedBindings,
     });
   });
 
@@ -656,6 +725,10 @@ function renderDashboardHtml(data: {
     .tool-item { margin-top: 8px; border: 1px solid #1f2937; border-radius: 8px; background: #0b1120; }
     .tool-item > summary { padding: 8px 12px; cursor: pointer; font-size: 12.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #e2e8f0; list-style: none; }
     .tool-item > div { padding: 8px 12px; border-top: 1px solid #1f2937; }
+    .mgmt-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid #1f2937; border-radius: 8px; background: #0b1120; margin-top: 8px; flex-wrap: wrap; }
+    .mgmt-meta { font-size: 12px; color: #94a3b8; }
+    .prune-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    .num-in { width: 76px; padding: 6px 8px; border-radius: 6px; border: 1px solid #334155; background: #0b1120; color: #e2e8f0; font-size: 13px; }
     details.call { margin-bottom: 8px; border: 1px solid #1f2937; border-radius: 10px; background: #111827; overflow: hidden; }
     details.call.err { border-color: #7f1d1d; }
     details.call.run { border-color: #1d4ed8; }
@@ -693,6 +766,23 @@ function renderDashboardHtml(data: {
         <span class="empty">Loading…</span>
       </div>
     </details>
+    <details id="mgmtBox" class="inspect">
+      <summary>
+        <span>Devices &amp; Data Maintenance</span>
+        <span id="mgmtMeta" style="color:#64748b;font-weight:400;font-size:12px;">ECDSA Keys · Prune History</span>
+      </summary>
+      <div class="inspect-body">
+        <div class="lbl">Authorized ECDSA Devices</div>
+        <div id="devicesList"><span class="empty">Loading…</span></div>
+        <div class="lbl" style="margin-top:16px;">Prune Activity History</div>
+        <div class="prune-bar">
+          <span class="mgmt-meta">Delete calls older than</span>
+          <input id="pruneDays" class="num-in" type="number" min="0" max="3650" value="7" />
+          <span class="mgmt-meta">days (0 = clear all)</span>
+          <button id="pruneBtn" class="btn danger" type="button">Prune Data</button>
+        </div>
+      </div>
+    </details>
     <div class="chips">${sessionChips}</div>
     ${rows}
   </div>
@@ -703,8 +793,14 @@ function renderDashboardHtml(data: {
     const inspectBox = document.getElementById("inspectBox");
     const inspectBody = document.getElementById("inspectBody");
     const inspectMeta = document.getElementById("inspectMeta");
+    const mgmtBox = document.getElementById("mgmtBox");
+    const devicesList = document.getElementById("devicesList");
+    const pruneDays = document.getElementById("pruneDays");
+    const pruneBtn = document.getElementById("pruneBtn");
     let armed = false;
     let armTimer = null;
+    let pruneArmed = false;
+    let pruneTimer = null;
     let inspectLoaded = false;
 
     function showToast(msg, cls) {
@@ -739,6 +835,100 @@ function renderDashboardHtml(data: {
       } finally {
         killBtn.disabled = false;
         killBtn.textContent = "Kill All";
+      }
+    });
+
+    async function loadDevices() {
+      try {
+        const r = await fetch("${SPACE_WEB_PATH}/api/devices");
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+        const devs = d.devices || [];
+        if (devs.length === 0) {
+          devicesList.innerHTML = '<span class="empty">No authorized devices.</span>';
+          return;
+        }
+        devicesList.innerHTML = devs.map((dev) => {
+          const isCur = d.currentKeyId && dev.keyId === d.currentKeyId;
+          const badge = isCur ? '<span class="badge ok">CURRENT</span>' : '<button class="btn danger revoke-btn" data-key="' + escHtml(dev.keyId) + '" type="button">Revoke</button>';
+          return '<div class="mgmt-row"><div><strong>' + escHtml(dev.label || dev.keyId) + '</strong> <code class="mgmt-meta">' + escHtml(dev.keyId) + '</code>' +
+            (dev.createdAt ? '<div class="mgmt-meta">Added: ' + escHtml(dev.createdAt.replace("T", " ").slice(0, 19)) + 'Z</div>' : '') +
+            '</div><div>' + badge + '</div></div>';
+        }).join("");
+        devicesList.querySelectorAll(".revoke-btn").forEach((btn) => {
+          let revArmed = false;
+          let revTimer = null;
+          btn.addEventListener("click", async () => {
+            if (!revArmed) {
+              revArmed = true;
+              btn.textContent = "Confirm?";
+              clearTimeout(revTimer);
+              revTimer = setTimeout(() => { revArmed = false; btn.textContent = "Revoke"; }, 4000);
+              return;
+            }
+            revArmed = false;
+            clearTimeout(revTimer);
+            btn.disabled = true;
+            btn.textContent = "Revoking…";
+            try {
+              const keyId = btn.getAttribute("data-key");
+              const res = await fetch("${SPACE_WEB_PATH}/api/devices/revoke", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ keyId }),
+              });
+              const out = await res.json();
+              if (!res.ok) throw new Error(out.error || ("HTTP " + res.status));
+              showToast("Revoked device key " + keyId + ".", "ok");
+              loadDevices();
+            } catch (err) {
+              showToast("Revoke failed: " + (err && err.message ? err.message : String(err)), "err");
+              btn.disabled = false;
+              btn.textContent = "Revoke";
+            }
+          });
+        });
+      } catch (e) {
+        devicesList.innerHTML = '<span class="empty">Failed to load devices: ' + escHtml(e && e.message ? e.message : String(e)) + '</span>';
+      }
+    }
+
+    mgmtBox.addEventListener("toggle", () => {
+      if (mgmtBox.open) loadDevices();
+    });
+
+    pruneBtn.addEventListener("click", async () => {
+      const days = Number.parseInt(pruneDays.value, 10);
+      if (!Number.isFinite(days) || days < 0) {
+        showToast("Please enter a valid number of days (>= 0).", "err");
+        return;
+      }
+      if (!pruneArmed) {
+        pruneArmed = true;
+        pruneBtn.textContent = days === 0 ? "Clear ALL?" : "Confirm (>" + days + "d)?";
+        clearTimeout(pruneTimer);
+        pruneTimer = setTimeout(() => { pruneArmed = false; pruneBtn.textContent = "Prune Data"; }, 4000);
+        return;
+      }
+      pruneArmed = false;
+      clearTimeout(pruneTimer);
+      pruneBtn.disabled = true;
+      pruneBtn.textContent = "Pruning…";
+      try {
+        const r = await fetch("${SPACE_WEB_PATH}/api/prune", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ days }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+        showToast("Pruned " + d.deletedCalls + " call(s) and " + d.deletedBindings + " binding(s). Refreshing…", "ok");
+        setTimeout(() => location.reload(), 900);
+      } catch (e) {
+        showToast("Prune failed: " + (e && e.message ? e.message : String(e)), "err");
+      } finally {
+        pruneBtn.disabled = false;
+        pruneBtn.textContent = "Prune Data";
       }
     });
 
