@@ -133,7 +133,7 @@ export function buildServerInstructions(
     `- Files: pass absolute paths. Use read_file/edit_file/write_file for single files; batch_search/quick_outline/read_slices/apply_edits/run_checks (require absolute cwd) for multi-file ops.`,
     `- Shell: run_command waits up to ${holdSeconds}s before backgrounding; poll manage_task("status") if needed.`,
     ...(options.codeModeEnabled ? [`- Code Mode: use execute to run an async JS snippet over tools.* in one round trip.`] : []),
-    `- Reconnect: if this connector disconnects (e.g. after a service restart) and tools disappear on a later turn, ask the user to mention @<connector> (such as @PC) to re-attach it.`,
+    `- Reconnect: if this connector disconnects (e.g. after a service restart) and tools disappear on a later turn, ask the user to mention @<connector> (such as @Gemini Space) to re-attach it.`,
   ];
 
   const parts: string[] = [baseLines.join("\n")];

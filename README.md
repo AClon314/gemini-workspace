@@ -40,6 +40,9 @@ pnpm install && pnpm build
 - **Gemini Web**: Open [gemini.google.com/customize/connectors](https://gemini.google.com/customize/connectors) → **+ Custom** → enter `https://your-domain.example/mcp` (leave Client ID/Secret blank) → approve using the Owner Password from `~/.gemini-space/auth.json`.
 - **Gemini Desktop (Local stdio, no tunnel/OAuth)**: Add a Local MCP command pointing to `/abs/path/to/node /abs/path/to/gemini-workspace/bin/mcp-stdio.js`.
 
+> [!WARNING]
+> **Controlling multiple Gemini Space hosts?** Choose a distinct name for each connector when creating it (instead of keeping the default `Gemini Space`). The Gemini app does not support renaming a custom connector after creation—you would have to delete and re-add it.
+
 ## Using Gemini Trace
 
 ### Web Console (`/web/`)
@@ -60,7 +63,7 @@ pnpm install && pnpm build
 ## FAQ
 
 **The connector disconnected after a server restart—how do I reconnect?**
-Mention your connector's `@name` (for example `@PC`) in your next Gemini message to re-activate it.
+Mention your connector's `@name` (by default `@Gemini Space`) in your next Gemini message to re-activate it.
 
 **Connector registration fails with "We had trouble connecting".**
 Verify your HTTPS tunnel reaches local port `7676`, `doctor` passes, and you haven't registered two different custom connectors on the same hostname (Google binds OAuth state per hostname).

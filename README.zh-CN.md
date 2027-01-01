@@ -40,6 +40,9 @@ pnpm install && pnpm build
 - **Gemini Web**：打开 [gemini.google.com/customize/connectors](https://gemini.google.com/customize/connectors) → 点击 **+ Custom** → 填写 `https://your-domain.example/mcp`（Client ID / Secret 留空）→ 使用 `~/.gemini-space/auth.json` 中的 Owner Password 完成授权。
 - **Gemini 桌面端（本地 stdio，无需隧道与 OAuth）**：在 Local MCP 中配置 `/绝对路径/node /绝对路径/gemini-workspace/bin/mcp-stdio.js`。
 
+> [!WARNING]
+> **需要同时控制多台 Gemini Space 主机？** 请在创建连接器时就为每台主机起不同的名字（不要全部保留默认的 `Gemini Space`）。Gemini App 目前**不支持修改已有连接器的名称**，创建后只能删除重加。
+
 ## 使用 Gemini Trace
 
 ### Web 控制台（`/web/`）
@@ -60,7 +63,7 @@ pnpm install && pnpm build
 ## 常见问题
 
 **重启服务端后连接器断联了怎么办？**
-在下一条发给 Gemini 的消息中 `@连接器名称`（例如 `@PC`）即可重新激活连接器。
+在下一条发给 Gemini 的消息中 `@连接器名称`（默认为 `@Gemini Space`）即可重新激活连接器。
 
 **添加自定义连接器时提示「We had trouble connecting」？**
 请确认 HTTPS 隧道已正确转发至 `7676`、`gemini-space doctor` 检查通过，且不要在同一个域名下绑定两个不同的自定义连接器（Google 按域名绑定 OAuth 账号状态）。
