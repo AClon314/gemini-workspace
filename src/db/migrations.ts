@@ -70,6 +70,22 @@ export function migrateDatabase(sqlite: SqliteDatabase): void {
 
       create index if not exists mcp_activity_calls_session_idx
         on mcp_activity_calls(mcp_session_id, id desc);
+
+      create table if not exists mcp_activity_bindings (
+        call_id integer primary key,
+        thread_key text not null,
+        thread_title text not null,
+        turn_hash text not null,
+        prompt_preview text not null default '',
+        source text not null default 'android',
+        bound_at text not null
+      );
+
+      create index if not exists mcp_activity_bindings_thread_idx
+        on mcp_activity_bindings(thread_key, bound_at desc);
+
+      create index if not exists mcp_activity_bindings_turn_idx
+        on mcp_activity_bindings(turn_hash, call_id desc);
     `);
 
     const hasOAuthMigration = sqlite

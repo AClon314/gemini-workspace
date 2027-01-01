@@ -34,6 +34,7 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
   );
 
   router.use(express.urlencoded({ extended: false, limit: "32kb" }));
+  router.use(express.json({ limit: "64kb" }));
 
   router.use((_req, res, next) => {
     res.setHeader("X-Frame-Options", "DENY");
@@ -75,8 +76,8 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     if (allowedOriginSet.has(origin)) {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Vary", "Origin");
-      res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
-      res.setHeader("Access-Control-Allow-Headers", "Authorization, Last-Event-ID");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, Last-Event-ID");
       return true;
     }
 
@@ -133,7 +134,7 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     res.redirect(303, `${WORKSPACE_WEB_PATH}/`);
   });
 
-  router.options(["/api/calls", "/api/events"], (req, res) => {
+  router.options(["/api/calls", "/api/events", "/api/bindings"], (req, res) => {
     if (!checkApiOrigin(req, res)) return;
     res.status(204).end();
   });
@@ -145,11 +146,62 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     const sessionFilter = typeof req.query.session === "string" && req.query.session
       ? req.query.session
       : undefined;
+    const threadFilter = typeof req.query.thread === "string" && req.query.thread
+      ? req.query.thread
+      : undefined;
+    const turnFilter = typeof req.query.turn === "string" && req.query.turn
+      ? req.query.turn
+      : undefined;
     res.json({
       activeSessions: activeMcpSessions(),
       latestEventId: activity.latestEventId(),
       sessions: activity.listSessions(),
-      calls: activity.listCalls({ mcpSessionId: sessionFilter, limit: 150 }),
+      threads: activity.listThreads(),
+      calls: activity.listCalls({
+        mcpSessionId: sessionFilter,
+        threadKey: threadFilter,
+        turnHash: turnFilter,
+        limit: 150,
+      }),
+    });
+  });
+
+  router.post("/api/bindings", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    if (!checkApiAuth(req, res)) return;
+
+    const body = req.body as {
+      bindings?: Array<{
+        callId?: unknown;
+        threadKey?: unknown;
+        threadTitle?: unknown;
+        turnHash?: unknown;
+        promptPreview?: unknown;
+        source?: unknown;
+      }>;
+    } | undefined;
+    const rawList = Array.isArray(body?.bindings) ? body.bindings : [];
+    const normalized = rawList
+      .filter((item): item is NonNullable<typeof item> => Boolean(item && typeof item === "object"))
+      .map((item) => ({
+        callId: typeof item.callId === "number" ? item.callId : Number.NaN,
+        threadKey: typeof item.threadKey === "string" ? item.threadKey : "",
+        threadTitle: typeof item.threadTitle === "string" ? item.threadTitle : "",
+        turnHash: typeof item.turnHash === "string" ? item.turnHash : "",
+        promptPreview: typeof item.promptPreview === "string" ? item.promptPreview : "",
+        source: typeof item.source === "string" ? item.source : "android",
+      }));
+
+    if (normalized.length === 0) {
+      res.status(400).json({ error: "Provide a non-empty bindings array." });
+      return;
+    }
+
+    const saved = activity.bindCalls(normalized);
+    res.json({
+      ok: true,
+      bound: saved.length,
+      threads: activity.listThreads(),
     });
   });
 

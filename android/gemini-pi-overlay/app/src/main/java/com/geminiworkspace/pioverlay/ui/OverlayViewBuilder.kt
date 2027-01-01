@@ -84,6 +84,12 @@ data class OverlayPalette(
     }
 }
 
+enum class TraceScope {
+    THIS_TURN,
+    THIS_THREAD,
+    ALL,
+}
+
 class OverlayViewBuilder(private val context: Context) {
     private val density = context.resources.displayMetrics.density
     private fun dp(v: Int): Int = (v * density).toInt()
@@ -113,6 +119,7 @@ class OverlayViewBuilder(private val context: Context) {
         state: StreamUiState,
         cluster: ClusterView,
         maxWidthPx: Int? = null,
+        turnCallCount: Int = 0,
         onToggleExpand: () -> Unit,
     ): LinearLayout {
         val p = OverlayPalette.forContext(context)
@@ -132,6 +139,8 @@ class OverlayViewBuilder(private val context: Context) {
                 if (compact) "Sync…" else "Pi · Connecting…"
             cluster.runningCallCount > 0 ->
                 if (compact) "${cluster.runningCallCount}⚡" else "${cluster.runningCallCount} run · ${latest?.tool ?: "MCP"}"
+            turnCallCount > 0 ->
+                if (compact) "$turnCallCount cmd" else "Turn · $turnCallCount cmds"
             cluster.lanes.size > 1 ->
                 if (compact) "${cluster.lanes.size} ses" else "${cluster.lanes.size} sessions · ${latest?.tool ?: "idle"}"
             latest != null ->
@@ -417,12 +426,75 @@ class OverlayViewBuilder(private val context: Context) {
         }
     }
 
+    /**
+     * Compact Gemini-styled "Session Trace" entry anchored inside the left navigation drawer
+     * (always visible on tablets; appears when swiping open the drawer on phones).
+     */
+    fun buildDrawerThreadBar(
+        threadTitle: String?,
+        threadCallCount: Int,
+        totalCallCount: Int,
+        maxWidthPx: Int,
+        onOpenThreadTraces: () -> Unit,
+    ): LinearLayout {
+        val p = OverlayPalette.forContext(context)
+        val title = threadTitle?.take(22) ?: "当前会话"
+        val badge = if (threadCallCount > 0) "$threadCallCount" else "$totalCallCount"
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(p.surface, p.border, 20)
+            elevation = dp(4).toFloat()
+            layoutParams = ViewGroup.LayoutParams(maxWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setPadding(dp(14), dp(10), dp(12), dp(10))
+            setOnClickListener { onOpenThreadTraces() }
+
+            addView(dotView(if (threadCallCount > 0) p.accent else p.ok, 8))
+
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(10)
+                    marginEnd = dp(8)
+                }
+                addView(TextView(context).apply {
+                    text = "会话 Trace"
+                    setTextColor(p.text)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                })
+                addView(TextView(context).apply {
+                    text = title
+                    setTextColor(p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+            })
+
+            addView(TextView(context).apply {
+                text = "$badge cmds ›"
+                setTextColor(p.accentText)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                background = roundedBg(p.accentSoft, null, 12)
+                setPadding(dp(9), dp(4), dp(9), dp(4))
+            })
+        }
+    }
+
     fun buildDrawer(
         state: StreamUiState,
         cluster: ClusterView,
+        scope: TraceScope,
+        activeThreadKey: String?,
+        activeThreadTitle: String?,
+        activeTurnHash: String?,
+        activePromptPreview: String?,
         showAllSessions: Boolean,
         expandedCallId: Long?,
         isManualPosition: Boolean = false,
+        onSelectScope: (TraceScope) -> Unit,
         onSnapToAnchor: (() -> Unit)? = null,
         onCollapse: () -> Unit,
         onPinSession: (String?) -> Unit,
@@ -476,8 +548,66 @@ class OverlayViewBuilder(private val context: Context) {
                 })
             })
 
-            // Subagent / session lanes strip
-            if (cluster.lanes.isNotEmpty()) {
+            // Scope tabs: This Turn · This Chat · All
+            val turnCalls = if (activeTurnHash != null) {
+                state.calls.filter { it.binding?.turnHash == activeTurnHash }
+            } else {
+                emptyList()
+            }
+            val threadCalls = if (activeThreadKey != null) {
+                state.calls.filter { it.binding?.threadKey == activeThreadKey }
+            } else {
+                emptyList()
+            }
+
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(12), 0, dp(12), dp(8))
+
+                addView(chipButton("单轮 (${turnCalls.size})", scope == TraceScope.THIS_TURN, p) {
+                    onSelectScope(TraceScope.THIS_TURN)
+                })
+                addView(chipButton("本会话 (${threadCalls.size})", scope == TraceScope.THIS_THREAD, p) {
+                    onSelectScope(TraceScope.THIS_THREAD)
+                })
+                addView(chipButton("全部 (${state.calls.size})", scope == TraceScope.ALL, p) {
+                    onSelectScope(TraceScope.ALL)
+                })
+            })
+
+            // Context subtitle banner when viewing This Turn or This Chat
+            if (scope == TraceScope.THIS_TURN && !activePromptPreview.isNullOrBlank()) {
+                addView(TextView(context).apply {
+                    text = "Q: $activePromptPreview"
+                    setTextColor(p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    background = roundedBg(p.tonal, null, 10)
+                    setPadding(dp(10), dp(6), dp(10), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { setMargins(dp(12), 0, dp(12), dp(8)) }
+                })
+            } else if (scope == TraceScope.THIS_THREAD && !activeThreadTitle.isNullOrBlank()) {
+                addView(TextView(context).apply {
+                    text = "会话: $activeThreadTitle"
+                    setTextColor(p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    background = roundedBg(p.tonal, null, 10)
+                    setPadding(dp(10), dp(6), dp(10), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { setMargins(dp(12), 0, dp(12), dp(8)) }
+                })
+            }
+
+            // Subagent / session lanes strip (shown in ALL mode)
+            if (scope == TraceScope.ALL && cluster.lanes.isNotEmpty()) {
                 val laneRow = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     setPadding(dp(12), 0, dp(12), dp(8))
@@ -517,11 +647,15 @@ class OverlayViewBuilder(private val context: Context) {
                 })
             }
 
-            // Calls list
-            val visibleCalls = if (showAllSessions || cluster.focusedSessionId == null) {
-                state.calls
-            } else {
-                state.calls.filter { it.mcpSessionId == cluster.focusedSessionId }
+            // Calls list (scoped by Turn / Thread / All)
+            val visibleCalls = when (scope) {
+                TraceScope.THIS_TURN -> turnCalls
+                TraceScope.THIS_THREAD -> threadCalls
+                TraceScope.ALL -> if (showAllSessions || cluster.focusedSessionId == null) {
+                    state.calls
+                } else {
+                    state.calls.filter { it.mcpSessionId == cluster.focusedSessionId }
+                }
             }
 
             val listContainer = LinearLayout(context).apply {
@@ -530,17 +664,47 @@ class OverlayViewBuilder(private val context: Context) {
             }
 
             if (visibleCalls.isEmpty()) {
-                listContainer.addView(TextView(context).apply {
-                    text = if (state.connectionState == ConnectionState.CONNECTED) {
+                val emptyMsg = when (scope) {
+                    TraceScope.THIS_TURN -> "当前这一轮问答暂无已绑定的工具调用（新发起的问答会自动归档）。"
+                    TraceScope.THIS_THREAD -> "当前会话暂无已绑定的工具调用，可切换到「全部」查看未归类历史记录。"
+                    TraceScope.ALL -> if (state.connectionState == ConnectionState.CONNECTED) {
                         "Connected — waiting for Gemini MCP tool calls."
                     } else {
                         "No tool calls yet."
                     }
+                }
+                listContainer.addView(TextView(context).apply {
+                    text = emptyMsg
                     setTextColor(p.muted)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                     gravity = Gravity.CENTER
                     setPadding(dp(12), dp(20), dp(12), dp(20))
                 })
+            } else if (scope == TraceScope.THIS_THREAD) {
+                // Group calls by Q&A turn inside the thread view!
+                val grouped = LinkedHashMap<String, MutableList<ActivityCallRecord>>()
+                for (c in visibleCalls.take(60)) {
+                    val key = c.binding?.turnHash ?: "unknown"
+                    grouped.getOrPut(key) { mutableListOf() }.add(c)
+                }
+                for ((_, groupCalls) in grouped) {
+                    val promptLabel = groupCalls.firstOrNull()?.binding?.promptPreview
+                        ?.takeIf { it.isNotBlank() } ?: "单轮问答"
+                    listContainer.addView(TextView(context).apply {
+                        text = "▸ $promptLabel (${groupCalls.size})"
+                        setTextColor(p.accent)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(dp(4), dp(8), dp(4), dp(4))
+                    })
+                    for (call in groupCalls) {
+                        listContainer.addView(
+                            buildCallCard(call, expandedCallId == call.id, p) { onToggleCall(call.id) },
+                        )
+                    }
+                }
             } else {
                 for (call in visibleCalls.take(30)) {
                     listContainer.addView(

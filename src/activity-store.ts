@@ -4,6 +4,24 @@ import { openDatabase, type DatabaseHandle } from "./db/client.js";
 
 export type ActivityCallStatus = "running" | "ok" | "error";
 
+export interface TraceBinding {
+  callId: number;
+  threadKey: string;
+  threadTitle: string;
+  turnHash: string;
+  promptPreview: string;
+  source: string;
+  boundAt: string;
+}
+
+export interface ThreadTraceSummary {
+  threadKey: string;
+  threadTitle: string;
+  turnCount: number;
+  callCount: number;
+  lastBoundAt: string;
+}
+
 export interface ActivityCallRecord {
   id: number;
   createdAt: string;
@@ -17,6 +35,7 @@ export interface ActivityCallRecord {
   durationMs: number;
   isError: boolean;
   status: ActivityCallStatus;
+  binding?: TraceBinding | null;
 }
 
 export interface ActivitySessionSummary {
@@ -30,6 +49,7 @@ export interface ActivitySessionSummary {
 export type ActivityEventType =
   | "call.started"
   | "call.finished"
+  | "binding.updated"
   | "agent.started"
   | "agent.updated"
   | "agent.finished";
@@ -40,6 +60,7 @@ export interface ActivityEvent {
   timestamp: string;
   mcpSessionId?: string;
   call?: ActivityCallRecord;
+  bindings?: TraceBinding[];
   agent?: Record<string, unknown>;
 }
 
@@ -59,7 +80,11 @@ export class ActivityStore {
   private readonly pruneStmt: StatementSync;
   private readonly listSessionsStmt: StatementSync;
   private readonly listCallsBySessionStmt: StatementSync;
+  private readonly listCallsByThreadStmt: StatementSync;
+  private readonly listCallsByTurnStmt: StatementSync;
   private readonly listCallsAllStmt: StatementSync;
+  private readonly upsertBindingStmt: StatementSync;
+  private readonly listThreadsStmt: StatementSync;
   private readonly emitter = new EventEmitter();
   private readonly eventBuffer: ActivityEvent[] = [];
   private readonly maxEventBufferSize: number;
@@ -84,10 +109,17 @@ export class ActivityStore {
        set updated_at = ?, output_preview = ?, duration_ms = ?, is_error = ?, status = ?
        where id = ?`,
     );
+    const selectCallWithBinding = `
+      select
+        c.id, c.created_at, c.updated_at, c.mcp_session_id, c.parent_mcp_session_id,
+        c.agent_id, c.tool, c.args_json, c.output_preview, c.duration_ms, c.is_error, c.status,
+        b.thread_key as b_thread_key, b.thread_title as b_thread_title, b.turn_hash as b_turn_hash,
+        b.prompt_preview as b_prompt_preview, b.source as b_source, b.bound_at as b_bound_at
+      from mcp_activity_calls c
+      left join mcp_activity_bindings b on b.call_id = c.id
+    `;
     this.getByIdStmt = this.database.sqlite.prepare(
-      `select id, created_at, updated_at, mcp_session_id, parent_mcp_session_id, agent_id, tool, args_json, output_preview, duration_ms, is_error, status
-       from mcp_activity_calls
-       where id = ?`,
+      `${selectCallWithBinding} where c.id = ?`,
     );
     this.pruneStmt = this.database.sqlite.prepare(
       `delete from mcp_activity_calls
@@ -107,17 +139,52 @@ export class ActivityStore {
        order by last_call_at desc`,
     );
     this.listCallsBySessionStmt = this.database.sqlite.prepare(
-      `select id, created_at, updated_at, mcp_session_id, parent_mcp_session_id, agent_id, tool, args_json, output_preview, duration_ms, is_error, status
-       from mcp_activity_calls
-       where mcp_session_id = ?
-       order by id desc
+      `${selectCallWithBinding}
+       where c.mcp_session_id = ?
+       order by c.id desc
+       limit ?`,
+    );
+    this.listCallsByThreadStmt = this.database.sqlite.prepare(
+      `${selectCallWithBinding}
+       where b.thread_key = ?
+       order by c.id desc
+       limit ?`,
+    );
+    this.listCallsByTurnStmt = this.database.sqlite.prepare(
+      `${selectCallWithBinding}
+       where b.turn_hash = ?
+       order by c.id desc
        limit ?`,
     );
     this.listCallsAllStmt = this.database.sqlite.prepare(
-      `select id, created_at, updated_at, mcp_session_id, parent_mcp_session_id, agent_id, tool, args_json, output_preview, duration_ms, is_error, status
-       from mcp_activity_calls
-       order by id desc
+      `${selectCallWithBinding}
+       order by c.id desc
        limit ?`,
+    );
+    this.upsertBindingStmt = this.database.sqlite.prepare(
+      `insert into mcp_activity_bindings
+        (call_id, thread_key, thread_title, turn_hash, prompt_preview, source, bound_at)
+       values (?, ?, ?, ?, ?, ?, ?)
+       on conflict(call_id) do update set
+         thread_key = excluded.thread_key,
+         thread_title = excluded.thread_title,
+         turn_hash = excluded.turn_hash,
+         prompt_preview = excluded.prompt_preview,
+         source = excluded.source,
+         bound_at = excluded.bound_at`,
+    );
+    this.listThreadsStmt = this.database.sqlite.prepare(
+      `select
+         b.thread_key,
+         max(b.thread_title) as thread_title,
+         count(distinct b.turn_hash) as turn_count,
+         count(b.call_id) as call_count,
+         max(b.bound_at) as last_bound_at
+       from mcp_activity_bindings b
+       inner join mcp_activity_calls c on c.id = b.call_id
+       group by b.thread_key
+       order by last_bound_at desc
+       limit 50`,
     );
   }
 
@@ -333,11 +400,83 @@ export class ActivityStore {
     }));
   }
 
-  listCalls(options: { mcpSessionId?: string; limit?: number } = {}): ActivityCallRecord[] {
+  bindCalls(
+    entries: Array<{
+      callId: number;
+      threadKey: string;
+      threadTitle: string;
+      turnHash: string;
+      promptPreview?: string;
+      source?: string;
+    }>,
+  ): TraceBinding[] {
+    const now = new Date().toISOString();
+    const saved: TraceBinding[] = [];
+    for (const raw of entries.slice(0, 50)) {
+      if (!Number.isInteger(raw.callId) || raw.callId <= 0) continue;
+      const threadKey = raw.threadKey.trim().slice(0, 120);
+      const threadTitle = raw.threadTitle.trim().slice(0, 160) || threadKey;
+      const turnHash = raw.turnHash.trim().slice(0, 80);
+      if (!threadKey || !turnHash) continue;
+      const promptPreview = (raw.promptPreview ?? "").trim().slice(0, 200);
+      const source = (raw.source ?? "android").trim().slice(0, 32) || "android";
+
+      this.upsertBindingStmt.run(
+        raw.callId,
+        threadKey,
+        threadTitle,
+        turnHash,
+        promptPreview,
+        source,
+        now,
+      );
+      saved.push({
+        callId: raw.callId,
+        threadKey,
+        threadTitle,
+        turnHash,
+        promptPreview,
+        source,
+        boundAt: now,
+      });
+    }
+    if (saved.length > 0) {
+      this.publish({
+        type: "binding.updated",
+        bindings: saved,
+      });
+    }
+    return saved;
+  }
+
+  listThreads(): ThreadTraceSummary[] {
+    const rows = this.listThreadsStmt.all() as Array<{
+      thread_key: string;
+      thread_title: string;
+      turn_count: number;
+      call_count: number;
+      last_bound_at: string;
+    }>;
+    return rows.map((r) => ({
+      threadKey: r.thread_key,
+      threadTitle: r.thread_title,
+      turnCount: Number(r.turn_count),
+      callCount: Number(r.call_count),
+      lastBoundAt: r.last_bound_at,
+    }));
+  }
+
+  listCalls(
+    options: { mcpSessionId?: string; threadKey?: string; turnHash?: string; limit?: number } = {},
+  ): ActivityCallRecord[] {
     const limit = Math.max(1, Math.min(options.limit ?? 100, 500));
-    const rows = options.mcpSessionId
-      ? (this.listCallsBySessionStmt.all(options.mcpSessionId, limit) as Array<Record<string, unknown>>)
-      : (this.listCallsAllStmt.all(limit) as Array<Record<string, unknown>>);
+    const rows = options.turnHash
+      ? (this.listCallsByTurnStmt.all(options.turnHash, limit) as Array<Record<string, unknown>>)
+      : options.threadKey
+        ? (this.listCallsByThreadStmt.all(options.threadKey, limit) as Array<Record<string, unknown>>)
+        : options.mcpSessionId
+          ? (this.listCallsBySessionStmt.all(options.mcpSessionId, limit) as Array<Record<string, unknown>>)
+          : (this.listCallsAllStmt.all(limit) as Array<Record<string, unknown>>);
 
     return rows.map(mapRow);
   }
@@ -385,6 +524,17 @@ function mapRow(r: Record<string, unknown>): ActivityCallRecord {
   const status: ActivityCallStatus = rawStatus === "running" || rawStatus === "ok" || rawStatus === "error"
     ? rawStatus
     : (isError ? "error" : "ok");
+  const binding: TraceBinding | null = r.b_thread_key
+    ? {
+        callId: Number(r.id),
+        threadKey: String(r.b_thread_key),
+        threadTitle: String(r.b_thread_title ?? r.b_thread_key),
+        turnHash: String(r.b_turn_hash ?? ""),
+        promptPreview: String(r.b_prompt_preview ?? ""),
+        source: String(r.b_source ?? "android"),
+        boundAt: String(r.b_bound_at ?? ""),
+      }
+    : null;
   return {
     id: Number(r.id),
     createdAt: String(r.created_at),
@@ -398,5 +548,6 @@ function mapRow(r: Record<string, unknown>): ActivityCallRecord {
     durationMs: Number(r.duration_ms),
     isError,
     status,
+    binding,
   };
 }

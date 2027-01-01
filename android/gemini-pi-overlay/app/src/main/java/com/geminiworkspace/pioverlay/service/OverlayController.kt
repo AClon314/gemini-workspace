@@ -20,6 +20,7 @@ import com.geminiworkspace.pioverlay.data.CallStatus
 import com.geminiworkspace.pioverlay.data.SessionClusterer
 import com.geminiworkspace.pioverlay.data.StreamUiState
 import com.geminiworkspace.pioverlay.ui.OverlayViewBuilder
+import com.geminiworkspace.pioverlay.ui.TraceScope
 import kotlin.math.abs
 
 /**
@@ -51,6 +52,7 @@ class OverlayController(
     private var attached = false
 
     private var expanded = false
+    private var selectedScope = TraceScope.THIS_TURN
     private var liveCanvasMinimizedForTurn = false
     private var wasStreaming = false
     private var pinnedSessionId: String? = null
@@ -64,7 +66,9 @@ class OverlayController(
     private var manualY = 300
     private var lastPillMaxWidthPx: Int? = null
     private var activeCanvasRect: Rect? = null
+    private var activeDrawerBarRect: Rect? = null
     private var showingLiveCanvas = false
+    private var showingDrawerBar = false
 
     // Live streaming token reveal + ticking elapsed timers for Pi Live Canvas
     private val callFirstSeenUptimeMs = HashMap<Long, Long>()
@@ -195,6 +199,36 @@ class OverlayController(
         }
 
         val screenWidth = context.resources.displayMetrics.widthPixels
+
+        // Mode 0: Left Navigation Drawer open -> show "会话 Trace" bar inside drawer
+        val drawerRect = anchor.drawerRect
+        if (anchor.anchorMode == AnchorMode.DRAWER_THREAD_BAR && drawerRect != null) {
+            if (showingLiveCanvas) {
+                showingLiveCanvas = false
+                activeCanvasRect = null
+                mainHandler.removeCallbacks(liveTickRunnable)
+                liveTickScheduled = false
+            }
+            val barWidth = (drawerRect.width() - dp(32)).coerceIn(dp(200), dp(340))
+            val prev = activeDrawerBarRect
+            val changed = !showingDrawerBar || prev == null || abs(prev.width() - barWidth) > dp(8)
+            activeDrawerBarRect = Rect(drawerRect.left + dp(16), drawerRect.bottom - dp(96), drawerRect.left + dp(16) + barWidth, drawerRect.bottom - dp(36))
+            showingDrawerBar = true
+            if (changed) rebuildContent()
+
+            container.visibility = View.VISIBLE
+            container.clipBounds = null
+            val desiredEndMargin = (screenWidth - (drawerRect.left + dp(16) + barWidth)).coerceAtLeast(dp(12))
+            val desiredTop = (drawerRect.bottom - dp(84)).coerceAtLeast(dp(120))
+            updateWindowPosition(container, lp, desiredEndMargin, desiredTop)
+            return
+        }
+
+        if (showingDrawerBar) {
+            showingDrawerBar = false
+            activeDrawerBarRect = null
+            rebuildContent()
+        }
 
         // Mode A: Inline Pi Live Canvas in the whitespace below Gemini's streaming/thinking turn
         val canvasRect = anchor.liveCanvasRect
@@ -386,9 +420,18 @@ class OverlayController(
                 builder.buildDrawer(
                     state = lastState,
                     cluster = cluster,
+                    scope = selectedScope,
+                    activeThreadKey = lastAnchor?.activeThreadKey,
+                    activeThreadTitle = lastAnchor?.activeThreadTitle,
+                    activeTurnHash = lastAnchor?.activeTurnHash,
+                    activePromptPreview = lastAnchor?.activePromptPreview,
                     showAllSessions = showAllSessions,
                     expandedCallId = expandedCallId,
                     isManualPosition = userDragged,
+                    onSelectScope = { nextScope ->
+                        selectedScope = nextScope
+                        rebuildContent()
+                    },
                     onSnapToAnchor = {
                         userDragged = false
                         expanded = false
@@ -412,6 +455,26 @@ class OverlayController(
                     onToggleCall = { id ->
                         expandedCallId = if (expandedCallId == id) null else id
                         rebuildContent()
+                    },
+                )
+            }
+            showingDrawerBar && activeDrawerBarRect != null -> {
+                val threadKey = lastAnchor?.activeThreadKey
+                val threadCount = if (threadKey != null) {
+                    lastState.calls.count { it.binding?.threadKey == threadKey }
+                } else {
+                    0
+                }
+                builder.buildDrawerThreadBar(
+                    threadTitle = lastAnchor?.activeThreadTitle,
+                    threadCallCount = threadCount,
+                    totalCallCount = lastState.calls.size,
+                    maxWidthPx = activeDrawerBarRect!!.width(),
+                    onOpenThreadTraces = {
+                        selectedScope = if (threadCount > 0) TraceScope.THIS_THREAD else TraceScope.ALL
+                        expanded = true
+                        rebuildContent()
+                        updateViewportAnchor(lastAnchor)
                     },
                 )
             }
@@ -450,11 +513,24 @@ class OverlayController(
                 )
             }
             else -> {
+                val turnHash = lastAnchor?.activeTurnHash
+                val turnCount = if (turnHash != null) {
+                    lastState.calls.count { it.binding?.turnHash == turnHash }
+                } else {
+                    0
+                }
                 builder.buildPill(
                     state = lastState,
                     cluster = cluster,
                     maxWidthPx = lastPillMaxWidthPx,
+                    turnCallCount = turnCount,
                     onToggleExpand = {
+                        selectedScope = when {
+                            turnCount > 0 -> TraceScope.THIS_TURN
+                            lastAnchor?.activeThreadKey != null &&
+                                lastState.calls.any { it.binding?.threadKey == lastAnchor?.activeThreadKey } -> TraceScope.THIS_THREAD
+                            else -> TraceScope.ALL
+                        }
                         expanded = true
                         rebuildContent()
                         updateViewportAnchor(lastAnchor)

@@ -5,6 +5,8 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 
 enum class AnchorMode {
+    /** Left navigation drawer is open (tablet permanent side panel or phone swipe-right drawer). */
+    DRAWER_THREAD_BAR,
     /**
      * Inline Pi-style live execution console rendered in the empty whitespace canvas
      * directly below Gemini's thinking / streaming message container while responding.
@@ -30,6 +32,12 @@ data class ViewportAnchor(
     val actionBarSlotRect: Rect? = null,
     /** Empty whitespace canvas below the active streaming/thinking turn down to the composer. */
     val liveCanvasRect: Rect? = null,
+    /** Bounds of the left navigation drawer when open. */
+    val drawerRect: Rect? = null,
+    val activeThreadKey: String? = null,
+    val activeThreadTitle: String? = null,
+    val activeTurnHash: String? = null,
+    val activePromptPreview: String? = null,
     val anchorMode: AnchorMode,
     val isStreaming: Boolean,
     val isFlinging: Boolean,
@@ -56,6 +64,34 @@ class GeminiNodeTracker {
     private var cachedTtsBtn: AccessibilityNodeInfo? = null
     private var cachedAnchorMode: AnchorMode = AnchorMode.VIEWPORT_TOP_DOCK
     private var cachedStreaming: Boolean = false
+    private var activeThreadTitle: String? = null
+    private var activeThreadKey: String? = null
+    private var cachedTurnHash: String? = null
+    private var cachedPromptPreview: String? = null
+
+    fun setActiveThreadTitle(title: String?) {
+        val cleaned = title?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        activeThreadTitle = cleaned
+        activeThreadKey = "th_${fnv1a64Hex(cleaned)}"
+    }
+
+    fun tryExtractThreadClick(source: AccessibilityNodeInfo?): String? {
+        var cur: AccessibilityNodeInfo? = source
+        var depth = 0
+        while (cur != null && depth < 5) {
+            val rid = cur.viewIdResourceName ?: ""
+            if (rid.endsWith(":id/thread_item")) {
+                val title = collectFirstText(cur)
+                if (!title.isNullOrBlank()) {
+                    setActiveThreadTitle(title)
+                    return title
+                }
+            }
+            cur = cur.parent
+            depth += 1
+        }
+        return null
+    }
 
     private var lastScrollEventMs: Long = 0L
     private var rapidScrollCount: Int = 0
@@ -106,6 +142,10 @@ class GeminiNodeTracker {
                         anchorRect = aRect,
                         actionBarSlotRect = slot,
                         liveCanvasRect = canvas,
+                        activeThreadKey = activeThreadKey,
+                        activeThreadTitle = activeThreadTitle,
+                        activeTurnHash = cachedTurnHash,
+                        activePromptPreview = cachedPromptPreview,
                         anchorMode = effectiveMode,
                         isStreaming = cachedStreaming,
                         isFlinging = isFlinging,
@@ -174,6 +214,10 @@ class GeminiNodeTracker {
                         anchorRect = aRect,
                         actionBarSlotRect = slot,
                         liveCanvasRect = canvas,
+                        activeThreadKey = activeThreadKey,
+                        activeThreadTitle = activeThreadTitle,
+                        activeTurnHash = cachedTurnHash,
+                        activePromptPreview = cachedPromptPreview,
                         anchorMode = effectiveMode,
                         isStreaming = cachedStreaming,
                         isFlinging = isFlinging,
@@ -187,7 +231,12 @@ class GeminiNodeTracker {
 
         val chatList = findFirstById(root, ID_CHAT_HISTORY_LIST)
         val chatFragment = if (chatList == null) findFirstById(root, ID_CHAT_FRAGMENT) else null
-        val isGeminiChat = chatList != null || chatFragment != null
+        val drawerNode = findFirstById(root, ID_SIDE_NAV_DRAWER)
+        val drawerRect = drawerNode?.takeIf { it.isVisibleToUser }?.let { n ->
+            Rect().also { n.getBoundsInScreen(it) }.takeIf { !it.isEmpty && it.width() > 260 && it.right > 260 }
+        }
+        val isDrawerOpen = drawerRect != null && !root.findAccessibilityNodeInfosByViewId(ID_THREAD_ITEM).isNullOrEmpty()
+        val isGeminiChat = chatList != null || chatFragment != null || isDrawerOpen
 
         if (!isGeminiChat) {
             clearCache()
@@ -199,10 +248,40 @@ class GeminiNodeTracker {
                 anchorRect = null,
                 actionBarSlotRect = null,
                 liveCanvasRect = null,
+                drawerRect = null,
+                activeThreadKey = activeThreadKey,
+                activeThreadTitle = activeThreadTitle,
+                activeTurnHash = null,
+                activePromptPreview = null,
                 anchorMode = AnchorMode.VIEWPORT_TOP_DOCK,
                 isStreaming = false,
                 isFlinging = isFlinging,
                 debugInfo = "$pkg | not Gemini chat screen",
+            )
+        }
+
+        // If the left navigation drawer is open on phone (covering chat), show the Session Trace entry inside drawer
+        if (isDrawerOpen && drawerRect != null && chatList == null) {
+            // Try to infer an active thread title from the first visible thread item if none was clicked yet
+            if (activeThreadTitle == null) {
+                val firstItem = root.findAccessibilityNodeInfosByViewId(ID_THREAD_ITEM)?.firstOrNull()
+                collectFirstText(firstItem)?.let { setActiveThreadTitle(it) }
+            }
+            return ViewportAnchor(
+                packageName = pkg,
+                isGeminiChatScreen = true,
+                parentClassName = "SideNavDrawer",
+                safeViewportRect = drawerRect,
+                anchorRect = drawerRect,
+                drawerRect = drawerRect,
+                activeThreadKey = activeThreadKey,
+                activeThreadTitle = activeThreadTitle,
+                activeTurnHash = cachedTurnHash,
+                activePromptPreview = cachedPromptPreview,
+                anchorMode = AnchorMode.DRAWER_THREAD_BAR,
+                isStreaming = false,
+                isFlinging = isFlinging,
+                debugInfo = "$pkg | DRAWER_THREAD_BAR | thread=${activeThreadTitle ?: "none"} | drawer=$drawerRect",
             )
         }
 
@@ -215,12 +294,26 @@ class GeminiNodeTracker {
         cachedFooter = footer
         cachedStreaming = isStreaming
 
-        val containerRect = Rect().also { (chatList ?: chatFragment)!!.getBoundsInScreen(it) }
+        val containerRect = Rect().also { (chatList ?: chatFragment ?: drawerNode)!!.getBoundsInScreen(it) }
         val safeVp = computeSafeViewport(containerRect, header, footer, refreshBounds = false)
 
         val contentTurn = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_CONTENT_MESSAGE), safeVp)
         val agentCard = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_AGENT_PROCESSING), safeVp)
         val actionsSection = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_ACTIONS_SECTION), safeVp)
+        val userMessages = root.findAccessibilityNodeInfosByViewId(ID_USER_MESSAGE_TEXT)
+
+        val refBottomRect = contentTurn?.let { n -> Rect().also { n.getBoundsInScreen(it) } }
+            ?: actionsSection?.let { n -> Rect().also { n.getBoundsInScreen(it) } }
+            ?: agentCard?.let { n -> Rect().also { n.getBoundsInScreen(it) } }
+        val promptText = pickNearestUserPrompt(userMessages, refBottomRect, safeVp)
+        if (!promptText.isNullOrBlank()) {
+            cachedPromptPreview = promptText.replace('\n', ' ').trim().take(120)
+            cachedTurnHash = "t_${fnv1a64Hex(promptText.trim())}"
+            if (activeThreadKey == null) {
+                activeThreadTitle = cachedPromptPreview!!.take(36)
+                activeThreadKey = "th_${fnv1a64Hex(activeThreadTitle!!)}"
+            }
+        }
 
         // 1. While actively streaming/thinking: render Pi Live Console in the whitespace below the active turn
         if (isStreaming) {
@@ -241,6 +334,11 @@ class GeminiNodeTracker {
                         anchorRect = aRect,
                         actionBarSlotRect = null,
                         liveCanvasRect = canvas,
+                        drawerRect = drawerRect,
+                        activeThreadKey = activeThreadKey,
+                        activeThreadTitle = activeThreadTitle,
+                        activeTurnHash = cachedTurnHash,
+                        activePromptPreview = cachedPromptPreview,
                         anchorMode = AnchorMode.STREAMING_CANVAS,
                         isStreaming = true,
                         isFlinging = isFlinging,
@@ -263,6 +361,11 @@ class GeminiNodeTracker {
                     anchorRect = aRect,
                     actionBarSlotRect = null,
                     liveCanvasRect = null,
+                    drawerRect = drawerRect,
+                    activeThreadKey = activeThreadKey,
+                    activeThreadTitle = activeThreadTitle,
+                    activeTurnHash = cachedTurnHash,
+                    activePromptPreview = cachedPromptPreview,
                     anchorMode = AnchorMode.AGENT_CARD_HEADER,
                     isStreaming = true,
                     isFlinging = isFlinging,
@@ -289,6 +392,11 @@ class GeminiNodeTracker {
                 anchorRect = aRect,
                 actionBarSlotRect = slot,
                 liveCanvasRect = null,
+                drawerRect = drawerRect,
+                activeThreadKey = activeThreadKey,
+                activeThreadTitle = activeThreadTitle,
+                activeTurnHash = cachedTurnHash,
+                activePromptPreview = cachedPromptPreview,
                 anchorMode = AnchorMode.ACTION_BAR_INLINE,
                 isStreaming = isStreaming,
                 isFlinging = isFlinging,
@@ -311,6 +419,11 @@ class GeminiNodeTracker {
                 anchorRect = aRect,
                 actionBarSlotRect = null,
                 liveCanvasRect = null,
+                drawerRect = drawerRect,
+                activeThreadKey = activeThreadKey,
+                activeThreadTitle = activeThreadTitle,
+                activeTurnHash = cachedTurnHash,
+                activePromptPreview = cachedPromptPreview,
                 anchorMode = AnchorMode.AGENT_CARD_HEADER,
                 isStreaming = isStreaming,
                 isFlinging = isFlinging,
@@ -333,6 +446,11 @@ class GeminiNodeTracker {
                 anchorRect = aRect,
                 actionBarSlotRect = null,
                 liveCanvasRect = null,
+                drawerRect = drawerRect,
+                activeThreadKey = activeThreadKey,
+                activeThreadTitle = activeThreadTitle,
+                activeTurnHash = cachedTurnHash,
+                activePromptPreview = cachedPromptPreview,
                 anchorMode = AnchorMode.MESSAGE_TURN_BOTTOM,
                 isStreaming = isStreaming,
                 isFlinging = isFlinging,
@@ -353,6 +471,11 @@ class GeminiNodeTracker {
             anchorRect = null,
             actionBarSlotRect = null,
             liveCanvasRect = null,
+            drawerRect = drawerRect,
+            activeThreadKey = activeThreadKey,
+            activeThreadTitle = activeThreadTitle,
+            activeTurnHash = cachedTurnHash,
+            activePromptPreview = cachedPromptPreview,
             anchorMode = AnchorMode.VIEWPORT_TOP_DOCK,
             isStreaming = isStreaming,
             isFlinging = isFlinging,
@@ -483,12 +606,63 @@ class GeminiNodeTracker {
         return "$pkg | ${mode.name}(${if (cached) "hit" else "scan"}) | safeVp=$vpStr | anchor=$aStr"
     }
 
+    private fun pickNearestUserPrompt(
+        nodes: List<AccessibilityNodeInfo>?,
+        refRect: Rect?,
+        safeVp: Rect,
+    ): String? {
+        if (nodes.isNullOrEmpty()) return null
+        var bestAboveText: String? = null
+        var bestAboveBottom = Int.MIN_VALUE
+        var fallbackText: String? = null
+        var fallbackBottom = Int.MIN_VALUE
+
+        for (n in nodes) {
+            if (!n.isVisibleToUser) continue
+            val text = n.text?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val r = Rect().also { n.getBoundsInScreen(it) }
+            if (r.isEmpty || r.bottom <= safeVp.top - 40 || r.top >= safeVp.bottom + 40) continue
+            if (r.bottom > fallbackBottom) {
+                fallbackBottom = r.bottom
+                fallbackText = text
+            }
+            if (refRect != null && r.top <= refRect.top + 80 && r.bottom > bestAboveBottom) {
+                bestAboveBottom = r.bottom
+                bestAboveText = text
+            }
+        }
+        return bestAboveText ?: fallbackText
+    }
+
+    private fun collectFirstText(node: AccessibilityNodeInfo?): String? {
+        if (node == null) return null
+        val own = node.text?.toString()?.trim()
+        if (!own.isNullOrEmpty()) return own
+        for (i in 0 until node.childCount) {
+            val childText = collectFirstText(node.getChild(i))
+            if (!childText.isNullOrEmpty()) return childText
+        }
+        return null
+    }
+
+    private fun fnv1a64Hex(input: String): String {
+        var hash = -0x340d631b7bdddcdbL
+        val prime = 0x100000001b3L
+        for (b in input.toByteArray(Charsets.UTF_8)) {
+            hash = (hash xor (b.toLong() and 0xffL)) * prime
+        }
+        return java.lang.Long.toUnsignedString(hash, 16).padStart(16, '0')
+    }
+
     companion object {
         private const val NS = "com.google.android.googlequicksearchbox:id/"
         const val ID_CHAT_FRAGMENT = "${NS}assistant_robin_chat_fragment_container"
         const val ID_CHAT_HISTORY_LIST = "${NS}assistant_robin_chat_history_list"
         const val ID_CHAT_HEADER = "${NS}assistant_robin_chat_header_container"
         const val ID_CHAT_FOOTER = "${NS}assistant_chat_history_footer"
+        const val ID_SIDE_NAV_DRAWER = "${NS}assistant_robin_side_nav_host_drawer_container"
+        const val ID_THREAD_ITEM = "${NS}thread_item"
+        const val ID_USER_MESSAGE_TEXT = "${NS}assistant_robin_user_message_text"
         const val ID_ACTIONS_SECTION = "${NS}assistant_robin_message_content_actions_section"
         const val ID_ACTIONS_ROW = "${NS}assistant_robin_message_content_actions"
         const val ID_ACTION_TTS_BTN = "${NS}assistant_robin_action_menu_tts_button"

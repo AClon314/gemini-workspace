@@ -4,7 +4,10 @@ import android.accessibilityservice.AccessibilityService
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import com.geminiworkspace.pioverlay.data.ActivityStreamClient
+import com.geminiworkspace.pioverlay.data.CallStatus
 import com.geminiworkspace.pioverlay.data.ConfigStore
+import com.geminiworkspace.pioverlay.data.StreamUiState
+import com.geminiworkspace.pioverlay.data.TraceBinding
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,6 +33,10 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
     private val nodeTracker = GeminiNodeTracker()
 
     private var overlayManuallyDisabled = false
+    private var lastAnchor: ViewportAnchor? = null
+    private var streamingBaselineMaxCallId: Long = 0L
+    private var wasStreaming: Boolean = false
+    private val submittedCallBindings = HashSet<Long>()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -50,6 +57,7 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
 
         serviceScope.launch {
             streamClient.state.collect { uiState ->
+                maybeBindLiveCalls(uiState)
                 overlayController.render(uiState)
             }
         }
@@ -125,20 +133,69 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         if (!isCandidate || overlayManuallyDisabled) return
 
         when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                val clickedTitle = nodeTracker.tryExtractThreadClick(event.source)
+                if (clickedTitle != null) {
+                    Log.d("GeminiPiOverlay", "Active thread switched via drawer click: $clickedTitle")
+                }
+            }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 val anchor = nodeTracker.onScrollEvent(rootInActiveWindow, pkg)
-                _lastNodeDebug.value = anchor.debugInfo
-                val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen || cfg.includeGoogleApp
-                overlayController.setVisible(shouldShow)
-                if (shouldShow) overlayController.updateViewportAnchor(anchor)
+                onAnchorUpdated(anchor, cfg)
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                 val anchor = nodeTracker.refreshFromRoot(rootInActiveWindow, pkg, forceScan = false)
-                _lastNodeDebug.value = anchor.debugInfo
-                val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen || cfg.includeGoogleApp
-                overlayController.setVisible(shouldShow)
-                if (shouldShow) overlayController.updateViewportAnchor(anchor)
+                onAnchorUpdated(anchor, cfg)
             }
+        }
+    }
+
+    private fun onAnchorUpdated(anchor: ViewportAnchor, cfg: com.geminiworkspace.pioverlay.data.PiOverlayConfig) {
+        if (anchor.isStreaming && !wasStreaming) {
+            // Snapshot highest call ID before this turn starts so only calls triggered during this turn get bound
+            streamingBaselineMaxCallId = streamClient.state.value.calls
+                .filter { it.status != CallStatus.RUNNING }
+                .maxOfOrNull { it.id } ?: 0L
+        }
+        wasStreaming = anchor.isStreaming
+        lastAnchor = anchor
+        _lastNodeDebug.value = anchor.debugInfo
+        val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen || cfg.includeGoogleApp
+        overlayController.setVisible(shouldShow)
+        if (shouldShow) {
+            overlayController.updateViewportAnchor(anchor)
+            if (anchor.isStreaming) {
+                maybeBindLiveCalls(streamClient.state.value)
+            }
+        }
+    }
+
+    private fun maybeBindLiveCalls(uiState: StreamUiState) {
+        val anchor = lastAnchor ?: return
+        if (!anchor.isStreaming) return
+        val threadKey = anchor.activeThreadKey ?: return
+        val threadTitle = anchor.activeThreadTitle ?: threadKey
+        val turnHash = anchor.activeTurnHash ?: return
+        val promptPreview = anchor.activePromptPreview ?: ""
+
+        val toBind = uiState.calls.filter { call ->
+            call.id > streamingBaselineMaxCallId &&
+                call.binding == null &&
+                !submittedCallBindings.contains(call.id)
+        }.map { call ->
+            submittedCallBindings.add(call.id)
+            TraceBinding(
+                callId = call.id,
+                threadKey = threadKey,
+                threadTitle = threadTitle,
+                turnHash = turnHash,
+                promptPreview = promptPreview,
+                source = "android",
+            )
+        }
+        if (toBind.isNotEmpty()) {
+            Log.d("GeminiPiOverlay", "Binding ${toBind.size} calls to thread='$threadTitle' turn=$turnHash")
+            streamClient.submitBindings(configStore.load(), toBind)
         }
     }
 

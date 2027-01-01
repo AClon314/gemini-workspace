@@ -20,6 +20,61 @@ enum class ConnectionState {
     IDLE, CONNECTING, CONNECTED, RECONNECTING, ERROR, UNAUTHORIZED
 }
 
+data class TraceBinding(
+    val callId: Long,
+    val threadKey: String,
+    val threadTitle: String,
+    val turnHash: String,
+    val promptPreview: String,
+    val source: String = "android",
+    val boundAt: String = "",
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("callId", callId)
+        put("threadKey", threadKey)
+        put("threadTitle", threadTitle)
+        put("turnHash", turnHash)
+        put("promptPreview", promptPreview)
+        put("source", source)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject?): TraceBinding? {
+            if (obj == null) return null
+            val threadKey = obj.optString("threadKey", "").trim()
+            val turnHash = obj.optString("turnHash", "").trim()
+            if (threadKey.isEmpty() || turnHash.isEmpty()) return null
+            return TraceBinding(
+                callId = obj.optLong("callId", 0L),
+                threadKey = threadKey,
+                threadTitle = obj.optString("threadTitle", threadKey).ifBlank { threadKey },
+                turnHash = turnHash,
+                promptPreview = obj.optString("promptPreview", ""),
+                source = obj.optString("source", "android"),
+                boundAt = obj.optString("boundAt", ""),
+            )
+        }
+    }
+}
+
+data class ThreadTraceSummary(
+    val threadKey: String,
+    val threadTitle: String,
+    val turnCount: Int,
+    val callCount: Int,
+    val lastBoundAt: String,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): ThreadTraceSummary = ThreadTraceSummary(
+            threadKey = obj.optString("threadKey", ""),
+            threadTitle = obj.optString("threadTitle", ""),
+            turnCount = obj.optInt("turnCount", 0),
+            callCount = obj.optInt("callCount", 0),
+            lastBoundAt = obj.optString("lastBoundAt", ""),
+        )
+    }
+}
+
 data class ActivityCallRecord(
     val id: Long,
     val createdAt: String,
@@ -31,13 +86,17 @@ data class ActivityCallRecord(
     val durationMs: Long,
     val isError: Boolean,
     val status: CallStatus,
+    val binding: TraceBinding? = null,
 ) {
     companion object {
         fun fromJson(obj: JSONObject): ActivityCallRecord {
             val isError = obj.optBoolean("isError", false)
             val createdAt = obj.optString("createdAt", "")
+            val id = obj.optLong("id", 0L)
+            val rawBinding = TraceBinding.fromJson(obj.optJSONObject("binding"))
+                ?.let { if (it.callId == 0L) it.copy(callId = id) else it }
             return ActivityCallRecord(
-                id = obj.optLong("id", 0L),
+                id = id,
                 createdAt = createdAt,
                 updatedAt = obj.optString("updatedAt", createdAt),
                 mcpSessionId = obj.optString("mcpSessionId", "stateless"),
@@ -47,6 +106,7 @@ data class ActivityCallRecord(
                 durationMs = obj.optLong("durationMs", 0L),
                 isError = isError,
                 status = CallStatus.from(obj.optString("status", ""), isError),
+                binding = rawBinding,
             )
         }
     }
@@ -56,6 +116,7 @@ data class ActivitySnapshot(
     val activeSessions: Int,
     val latestEventId: Long,
     val calls: List<ActivityCallRecord>,
+    val threads: List<ThreadTraceSummary> = emptyList(),
 ) {
     companion object {
         fun fromJson(raw: String): ActivitySnapshot {
@@ -69,10 +130,20 @@ data class ActivitySnapshot(
                     }
                 }
             }
+            val threadsArr = root.optJSONArray("threads")
+            val threads = buildList {
+                if (threadsArr != null) {
+                    for (i in 0 until threadsArr.length()) {
+                        val item = threadsArr.optJSONObject(i) ?: continue
+                        add(ThreadTraceSummary.fromJson(item))
+                    }
+                }
+            }
             return ActivitySnapshot(
                 activeSessions = root.optInt("activeSessions", 0),
                 latestEventId = root.optLong("latestEventId", 0L),
                 calls = calls,
+                threads = threads,
             )
         }
     }

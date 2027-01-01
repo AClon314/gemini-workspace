@@ -12,9 +12,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.min
@@ -26,6 +28,7 @@ data class StreamUiState(
     val activeSessions: Int = 0,
     val latestEventId: Long = 0L,
     val calls: List<ActivityCallRecord> = emptyList(),
+    val threads: List<ThreadTraceSummary> = emptyList(),
 )
 
 class HttpStatusException(val code: Int, message: String) : Exception(message)
@@ -125,6 +128,51 @@ class ActivityStreamClient(
             }
         }
 
+    fun submitBindings(config: PiOverlayConfig, bindings: List<TraceBinding>) {
+        if (bindings.isEmpty()) return
+        // Optimistic local state update for instant Turn/Thread scoping
+        applyBindingsLocally(bindings)
+        val token = config.readToken.trim()
+        if (token.isEmpty()) return
+        val baseUrl = config.normalizedServerUrl
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject().apply {
+                    val arr = JSONArray()
+                    for (b in bindings.take(50)) {
+                        arr.put(b.toJson())
+                    }
+                    put("bindings", arr)
+                }.toString()
+                val conn = (URL("$baseUrl/web/api/bindings").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 8_000
+                    readTimeout = 8_000
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                try {
+                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+                    conn.responseCode
+                } finally {
+                    conn.disconnect()
+                }
+            }
+        }
+    }
+
+    private fun applyBindingsLocally(bindings: List<TraceBinding>) {
+        val byCallId = bindings.associateBy { it.callId }
+        _state.update { current ->
+            val updatedCalls = current.calls.map { call ->
+                val b = byCallId[call.id]
+                if (b != null) call.copy(binding = b) else call
+            }
+            current.copy(calls = updatedCalls)
+        }
+    }
+
     private fun fetchCallsSync(baseUrl: String, token: String): ActivitySnapshot {
         val conn = (URL("$baseUrl/web/api/calls").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -203,6 +251,20 @@ class ActivityStreamClient(
             "resync" -> {
                 runCatching { fetchCallsSync(baseUrl, token) }.onSuccess { applySnapshot(it) }
             }
+            "binding.updated" -> {
+                val obj = runCatching { JSONObject(frame.data) }.getOrNull() ?: return
+                val eventId = obj.optLong("eventId", 0L)
+                val arr = obj.optJSONArray("bindings") ?: return
+                val parsed = buildList {
+                    for (i in 0 until arr.length()) {
+                        TraceBinding.fromJson(arr.optJSONObject(i))?.let { add(it) }
+                    }
+                }
+                if (parsed.isNotEmpty()) {
+                    applyBindingsLocally(parsed)
+                    _state.update { it.copy(latestEventId = maxOf(it.latestEventId, eventId)) }
+                }
+            }
             "call.started", "call.finished" -> {
                 val obj = runCatching { JSONObject(frame.data) }.getOrNull() ?: return
                 val eventId = obj.optLong("eventId", 0L)
@@ -210,7 +272,13 @@ class ActivityStreamClient(
                 val record = ActivityCallRecord.fromJson(callObj)
                 _state.update { current ->
                     val merged = LinkedHashMap<Long, ActivityCallRecord>()
-                    merged[record.id] = record
+                    val existingMatch = current.calls.firstOrNull { it.id == record.id }
+                    val mergedRecord = if (record.binding == null && existingMatch?.binding != null) {
+                        record.copy(binding = existingMatch.binding)
+                    } else {
+                        record
+                    }
+                    merged[mergedRecord.id] = mergedRecord
                     for (existing in current.calls) {
                         if (!merged.containsKey(existing.id)) {
                             merged[existing.id] = existing
@@ -228,10 +296,19 @@ class ActivityStreamClient(
 
     private fun applySnapshot(snapshot: ActivitySnapshot) {
         _state.update { current ->
+            val existingBindings = current.calls.mapNotNull { c -> c.binding?.let { c.id to it } }.toMap()
+            val mergedCalls = snapshot.calls.map { c ->
+                if (c.binding == null && existingBindings.containsKey(c.id)) {
+                    c.copy(binding = existingBindings[c.id])
+                } else {
+                    c
+                }
+            }
             current.copy(
                 activeSessions = snapshot.activeSessions,
                 latestEventId = maxOf(current.latestEventId, snapshot.latestEventId),
-                calls = snapshot.calls.sortedByDescending { it.id }.take(150),
+                calls = mergedCalls.sortedByDescending { it.id }.take(150),
+                threads = snapshot.threads,
                 lastError = null,
             )
         }
