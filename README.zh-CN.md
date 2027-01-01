@@ -15,7 +15,7 @@
   - **严格 JSON Schema 清洗**：自动剔除 Gemini Web Connector 不支持的 Schema 关键字。
   - **45 秒智能 Hold**：规避约 60 秒的 RPC 硬超时，短命令一次返回，长任务无缝转交 `manage_task` 续轮询。
   - **多子代理隔离与 OAuth 宽限期**：按 `Mcp-Session-Id` 软隔离并发 Gemini Task 子代理队列，并提供 300 秒 Refresh Token 轮换宽限期，防止并发刷新触发 `401`。
-- **ECDSA P-256 无密码设备鉴权与安全控制**：`/web/` 与各端 Trace 客户端统一使用 ECDSA P-256 公钥鉴权（`~/.gemini-space/authorized_devices.json`）；内置服务端 `tok/s` 统计、MCP Schema/Instructions 实时预览、设备撤销、历史数据清理以及二次确认的**紧急终止**按钮。
+- **ECDSA P-256 无密码设备鉴权与安全控制**：`/web/` 与各端 Trace 客户端统一使用 ECDSA P-256 公钥鉴权（`~/.gemini-space/authorized_devices.json`），支持 **6 位一次性临时配对码**（3 分钟有效、私钥所有权签名校验、防爆破自动销毁）；内置服务端 `tok/s` 统计、MCP Schema/Instructions 实时预览、双向 `config.jsonc` 配置编辑、设备撤销、历史清理以及二次确认的**紧急终止**按钮。
 
 ## 使用 Gemini Space
 
@@ -47,18 +47,18 @@ pnpm install && pnpm build
 
 ### Web 控制台（`/web/`）
 1. 浏览器访问 `https://your-domain.example/web/`。
-2. 在登录页生成浏览器本地 ECDSA P-256 密钥对，将公钥添加到本机 `~/.gemini-space/authorized_devices.json`。
-3. 点击 **Sign in** 即可实时查看工具调用、预览 MCP Schema/Instructions、撤销已授权设备、清理历史数据或触发**紧急终止**。
+2. 在登录页将浏览器生成的 ECDSA P-256 公钥 PEM 加入本机 `~/.gemini-space/authorized_devices.json`，或直接输入已有 Web 控制台生成的 **6 位临时配对码**完成配对登录。
+3. 登录后即可实时查看工具调用、双向编辑 `config.jsonc`、预览 MCP Schema/Instructions、生成新设备配对码、撤销设备、清理历史数据或触发**紧急终止**。
 
 ### 浏览器扩展与油猴脚本
 - 加载 `extensions/`（Chrome/Firefox）或安装 `userscripts/` 中的脚本，即可在 `gemini.google.com` 页面直接显示实时追踪面板。
 
 ### Android 客户端（`android/gemini-trace`）
-1. 编译或安装 `android/gemini-trace/` 下的 APK。
-2. 复制应用生成的 ECDSA P-256 公钥并添加到本机 `~/.gemini-space/authorized_devices.json`。
-3. 填写服务端地址并点击**一键启动**：
-   - 若 **Shizuku** 正在运行且已授权，将自动启用无障碍悬浮层并直接拉起 Gemini；
-   - 否则优先拉起 Shizuku（若已安装），或直接跳转系统无障碍设置并高亮定位 **Gemini Trace** 引导手动开启。
+1. 从 [GitHub Releases](https://github.com/AClon314/gemini-workspace/releases) 下载 APK，或自行编译 `android/gemini-trace/`。
+2. 填写 `https://` 服务端地址并点击**一键启动**（出于安全保护，非本地地址默认禁止明文 `http://`；仅限隔离内网调试时可在高级设置「危险区域」中显式开启）：
+   - 若 **Shizuku** 正在运行但尚未授权，会优先弹出安卓原生 Shizuku 权限申请弹窗（拒绝则直接停止）；授权后自动开启无障碍并拉起 Gemini。
+   - 若 Shizuku 未运行，则优先拉起 Shizuku（若已安装）或跳转系统无障碍设置并高亮 **Gemini Trace**。
+   - 若当前设备尚未在服务端授权，会自动弹出**配对授权弹窗**：输入 Web 控制台（**Devices & Data Maintenance → Generate Pairing Code**）生成的 **6 位一次性配对码**即可完成配对并自动重试，也支持复制公钥 PEM 手动添加。
 
 ## 常见问题
 

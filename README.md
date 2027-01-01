@@ -15,7 +15,7 @@ Self-hosted MCP server and real-time Trace companion (**Web Console / Browser Ex
   - **Strict JSON Schema sanitization**: Automatically strips keywords rejected by Gemini Web Connectors.
   - **45-Second Smart Hold**: Bridges Gemini Web's ~60s RPC timeout by holding short commands inline and seamlessly handing off long jobs to `manage_task`.
   - **Subagent Isolation & OAuth Grace**: Soft `Mcp-Session-Id` queues isolate parallel Gemini Task subagents, while a 300s refresh-token rotation grace window prevents concurrent `401` races.
-- **Passwordless ECDSA Device Auth & Safety Controls**: `/web/` and all Trace clients authenticate via ECDSA P-256 public keys (`~/.gemini-space/authorized_devices.json`). Includes live throughput metrics (`tok/s`), MCP schema/instructions inspection, device revocation, history pruning, and a two-tap **Emergency Kill** switch to terminate active shell tasks immediately.
+- **Passwordless ECDSA Device Auth & Safety Controls**: `/web/` and all Trace clients authenticate via ECDSA P-256 public keys (`~/.gemini-space/authorized_devices.json`) with optional **6-digit one-time pairing codes** (3-minute TTL, ECDSA proof-of-possession, brute-force auto-burn). Includes live throughput metrics (`tok/s`), MCP schema/instructions inspection, bidirectional `config.jsonc` editor, device revocation, history pruning, and a two-tap **Emergency Kill** switch.
 
 ## Using Gemini Space
 
@@ -47,18 +47,18 @@ pnpm install && pnpm build
 
 ### Web Console (`/web/`)
 1. Open `https://your-domain.example/web/` in your browser.
-2. Generate a browser ECDSA P-256 key pair on the login screen and add its public key to `~/.gemini-space/authorized_devices.json` on the host.
-3. Click **Sign in** to inspect live tool calls, view the active MCP schema/instructions, revoke authorized devices, prune old history, or trigger **Emergency Kill**.
+2. On the login screen, either add the browser's ECDSA P-256 public key PEM to `~/.gemini-space/authorized_devices.json` on the host, or enter a **6-digit pairing code** generated from an already-authorized Web Console.
+3. Click **Sign in** to inspect live tool calls, edit `config.jsonc`, preview MCP schema/instructions, generate pairing codes, revoke devices, prune history, or trigger **Emergency Kill**.
 
 ### Browser Extension & Userscript
 - Load `extensions/` as an unpacked extension (Chrome/Firefox) or install the script from `userscripts/` to show a real-time floating trace panel directly on `gemini.google.com`.
 
 ### Android App (`android/gemini-trace`)
-1. Build or install the APK from `android/gemini-trace/`.
-2. Copy the app's ECDSA P-256 public key and authorize it in `~/.gemini-space/authorized_devices.json` on the host.
-3. Enter your server URL and tap **Start**:
-   - If **Shizuku** is running and authorized, the Accessibility overlay is enabled automatically and Gemini launches directly.
-   - Otherwise, the app launches Shizuku (if installed) or jumps straight to Android Accessibility Settings with **Gemini Trace** highlighted so you can enable it manually.
+1. Download the APK from [GitHub Releases](https://github.com/AClon314/gemini-workspace/releases) or build from `android/gemini-trace/`.
+2. Enter your `https://` server URL and tap **Start** (non-local `http://` is blocked by default for security; an explicit Danger Zone override is available in Advanced Settings for isolated LAN debugging):
+   - If **Shizuku** is running but not yet authorized, the app requests Android's native Shizuku permission dialog first (stopping cleanly if denied) before enabling Accessibility automatically and launching Gemini.
+   - If Shizuku is not running, the app launches Shizuku (if installed) or opens Android Accessibility Settings with **Gemini Trace** highlighted.
+   - If the device is not yet authorized on the server, a **Pairing Dialog** pops up automatically: enter a **6-digit one-time pairing code** from the Web Console (**Devices & Data Maintenance → Generate Pairing Code**) to pair and retry immediately, or copy the Public Key PEM for manual setup.
 
 ## FAQ
 
