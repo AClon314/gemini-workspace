@@ -1,6 +1,5 @@
 package com.geminispace.pioverlay.service
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -10,30 +9,26 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
+import com.geminispace.pioverlay.data.ActivityCallRecord
 import com.geminispace.pioverlay.data.CallStatus
 import com.geminispace.pioverlay.data.SessionClusterer
 import com.geminispace.pioverlay.data.StreamUiState
 import com.geminispace.pioverlay.ui.OverlayViewBuilder
+import com.geminispace.pioverlay.ui.TraceDrawerActivity
+import com.geminispace.pioverlay.ui.TraceDrawerBridge
 import com.geminispace.pioverlay.ui.TraceScope
 import kotlin.math.abs
 
 /**
- * Renders the Pi Mode pseudo-overlay using TYPE_ACCESSIBILITY_OVERLAY (zero SYSTEM_ALERT_WINDOW).
+ * Renders the pinned top-right Pi Mode pill, drawer thread bar, and live streaming canvas
+ * using TYPE_ACCESSIBILITY_OVERLAY (zero SYSTEM_ALERT_WINDOW).
  *
- * Calibrated against real Gemini App (`com.google.android.googlequicksearchbox`) DOM geometry:
- * 1. Exact screen-space coordinates (`fitInsetsTypes = 0` on API 30+) matching `boundsInScreen`.
- * 2. Safe viewport clipping between `assistant_robin_chat_header_container.bottom` and
- *    `assistant_chat_history_footer.top` (never bleeds over TopBar, Composer, or IME).
- * 3. Adaptive Pi Agent modes:
- *    - STREAMING_CANVAS: while Gemini is responding and whitespace remains below the active turn,
- *      renders an inline Gemini-aesthetic Pi live command console with streaming token reveal.
- *    - VIEWPORT_TOP_DOCK: history pill stays stably pinned in the top-right toolbar slot.
- *    - DRAWER_THREAD_BAR: session trace bar inside the left navigation drawer.
+ * The top-right pill is strictly non-draggable and pinned to Gemini's toolbar / safeViewport.
+ * Tapping the pill launches the translucent floating [TraceDrawerActivity] so the entire
+ * expanded trace drawer has a real Activity DecorView with native Android text selection.
  */
 class OverlayController(
     private val context: Context,
@@ -42,29 +37,18 @@ class OverlayController(
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val builder = OverlayViewBuilder(context)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
     private var rootContainer: FrameLayout? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var liveCanvasContainer: FrameLayout? = null
     private var liveCanvasParams: WindowManager.LayoutParams? = null
     private var attached = false
+    private var drawerActivityOpen = false
 
-    private var expanded = false
-    private var selectedScope = TraceScope.THIS_TURN
     private var wasStreaming = false
-    private var pinnedSessionId: String? = null
-    private var showAllSessions = false
-    private var expandedCallId: Long? = null
+    private var expandedLiveCallId: Long? = null
     private var lastState: StreamUiState = StreamUiState()
     private var lastAnchor: ViewportAnchor? = null
-    private var userDragged = false
-    private var drawerDragged = false
-
-    private var manualX = 24
-    private var manualY = 300
-    private var drawerManualX = 24
-    private var drawerManualY = 200
     private var lastPillMaxWidthPx: Int? = null
     private var activeCanvasRect: Rect? = null
     private var activeDrawerBarRect: Rect? = null
@@ -72,8 +56,24 @@ class OverlayController(
     private var showingDrawerBar = false
     private var streamingBaselineCallId: Long = 0L
 
+    init {
+        TraceDrawerBridge.onDrawerVisibilityChanged = { visible ->
+            mainHandler.post {
+                drawerActivityOpen = visible
+                if (visible) {
+                    detachLiveCanvas()
+                    rootContainer?.visibility = View.INVISIBLE
+                } else if (attached) {
+                    rebuildContent()
+                    updateViewportAnchor(lastAnchor)
+                }
+            }
+        }
+    }
+
     fun setStreamingBaselineCallId(baselineId: Long) {
         streamingBaselineCallId = baselineId
+        TraceDrawerBridge.update(lastState, lastAnchor, streamingBaselineCallId)
     }
 
     // Live streaming token reveal + ticking elapsed timers for Pi Live Canvas
@@ -82,11 +82,7 @@ class OverlayController(
     private var cursorVisible = true
     private var liveTickScheduled = false
 
-    /**
-     * Pure server-side throughput (tok/s) aggregated from qualifying tool calls (>=30 args tokens)
-     * in the current turn (or thread fallback when idle).
-     */
-    private fun aggregateServerToksPerSec(calls: List<com.geminispace.pioverlay.data.ActivityCallRecord>): Double? {
+    private fun aggregateServerToksPerSec(calls: List<ActivityCallRecord>): Double? {
         val valid = calls.filter { it.toksPerSec != null && it.toksPerSec > 0.1 }
         if (valid.isEmpty()) return null
         var totalTokens = 0L
@@ -119,13 +115,15 @@ class OverlayController(
     }
 
     private val flingSettleRunnable = Runnable {
-        rootContainer?.animate()?.alpha(1f)?.setDuration(110L)?.start()
+        if (!drawerActivityOpen) {
+            rootContainer?.animate()?.alpha(1f)?.setDuration(110L)?.start()
+        }
     }
 
     private val liveTickRunnable = object : Runnable {
         override fun run() {
             liveTickScheduled = false
-            if (!attached || !showingLiveCanvas || expanded) return
+            if (!attached || !showingLiveCanvas || drawerActivityOpen) return
             if (lastAnchor?.isStreaming != true) {
                 detachLiveCanvas()
                 return
@@ -155,14 +153,7 @@ class OverlayController(
         }
     }
 
-    fun resetManualDrag() {
-        userDragged = false
-        drawerDragged = false
-    }
-
     fun onOrientationChanged() {
-        userDragged = false
-        drawerDragged = false
         lastAnchor = null
         activeCanvasRect = null
         activeDrawerBarRect = null
@@ -177,13 +168,13 @@ class OverlayController(
             lp.x = -1
             lp.y = -1
         }
-        if (attached) {
+        if (attached && !drawerActivityOpen) {
             rebuildContent()
         }
     }
 
     fun onThemeChanged() {
-        if (!attached) return
+        if (!attached || drawerActivityOpen) return
         rebuildContent()
         if (showingLiveCanvas) rebuildLiveCanvasContent()
         updateViewportAnchor(lastAnchor)
@@ -203,14 +194,14 @@ class OverlayController(
         for (call in state.calls.take(12)) {
             if (!callFirstSeenUptimeMs.containsKey(call.id)) {
                 callFirstSeenUptimeMs[call.id] = now
-                // Start new calls with a crisp typewriter token reveal
                 revealProgress[call.id] = 12
             }
         }
         lastState = state
-        if (!attached) return
+        TraceDrawerBridge.update(lastState, lastAnchor, streamingBaselineCallId)
+        if (!attached || drawerActivityOpen) return
         rebuildContent()
-        if (showingLiveCanvas && !expanded) {
+        if (showingLiveCanvas) {
             rebuildLiveCanvasContent()
             scheduleLiveTick()
         }
@@ -222,37 +213,27 @@ class OverlayController(
         val prevThreadKey = lastAnchor?.activeThreadKey
         val nextThreadKey = anchor?.activeThreadKey
         if (nextThreadKey != prevThreadKey && nextThreadKey != null) {
-            expandedCallId = null
+            expandedLiveCallId = null
             streamingBaselineCallId = lastState.calls
                 .filter { it.status != CallStatus.RUNNING }
                 .maxOfOrNull { it.id } ?: 0L
         }
         wasStreaming = streamingNow
         lastAnchor = anchor
+        TraceDrawerBridge.update(lastState, lastAnchor, streamingBaselineCallId)
 
         val container = rootContainer ?: return
         val lp = layoutParams ?: return
         if (!attached) return
 
-        // Refresh pill/drawer immediately when streaming finishes so finalized toks/s is rendered
-        if (prevWasStreaming && !streamingNow) {
-            rebuildContent()
+        if (drawerActivityOpen) {
+            detachLiveCanvas()
+            container.visibility = View.INVISIBLE
+            return
         }
 
-        // Expanded Trace Drawer stays pinned cleanly inside the safe viewport unless dragged
-        if (expanded) {
-            detachLiveCanvas()
-            container.visibility = View.VISIBLE
-            container.clipBounds = null
-            if (drawerDragged) {
-                updateWindowPosition(container, lp, drawerManualX, drawerManualY)
-            } else {
-                val safeVp = anchor?.safeViewportRect
-                val targetY = ((safeVp?.top ?: dp(96)) + dp(8)).coerceAtLeast(dp(48))
-                val targetX = dp(12)
-                updateWindowPosition(container, lp, targetX, targetY)
-            }
-            return
+        if (prevWasStreaming && !streamingNow) {
+            rebuildContent()
         }
 
         if (anchor == null) {
@@ -272,7 +253,12 @@ class OverlayController(
             val barWidth = (drawerRect.width() - dp(32)).coerceIn(dp(200), dp(340))
             val prev = activeDrawerBarRect
             val changed = !showingDrawerBar || prev == null || abs(prev.width() - barWidth) > dp(8)
-            activeDrawerBarRect = Rect(drawerRect.left + dp(16), drawerRect.bottom - dp(96), drawerRect.left + dp(16) + barWidth, drawerRect.bottom - dp(36))
+            activeDrawerBarRect = Rect(
+                drawerRect.left + dp(16),
+                drawerRect.bottom - dp(96),
+                drawerRect.left + dp(16) + barWidth,
+                drawerRect.bottom - dp(36),
+            )
             showingDrawerBar = true
             if (changed) rebuildContent()
 
@@ -290,16 +276,10 @@ class OverlayController(
             rebuildContent()
         }
 
-        // Independent Live Streaming Canvas Window (coexists with History Pill; auto-destroys when answer completes)
+        // Independent Live Streaming Canvas Window
         updateLiveCanvasWindow(anchor, safeVp, screenWidth)
 
-        if (userDragged) {
-            container.visibility = View.VISIBLE
-            container.clipBounds = null
-            return
-        }
-
-        // Fast fling fade-out -> settle fade-in (avoids rubber-band lag)
+        // Fast fling fade-out -> settle fade-in
         if (anchor.isFlinging) {
             mainHandler.removeCallbacks(flingSettleRunnable)
             if (container.alpha > 0.1f) {
@@ -336,8 +316,7 @@ class OverlayController(
         val desiredMaxPillWidthPx: Int?
         var clipToSafeViewport = true
 
-        // Always keep the history pill pinned cleanly in the top-right (TopBar slot or safeViewport top-right),
-        // never following the bottom-of-answer action bar.
+        // Strictly pinned in the top-right (TopBar slot or safeViewport top-right), never draggable
         if (topBarSlot != null) {
             desiredTop = topBarSlot.centerY() - (viewHeight / 2)
             desiredEndMargin = (screenWidth - topBarSlot.right).coerceAtLeast(dp(12))
@@ -379,10 +358,16 @@ class OverlayController(
     }
 
     fun destroy() {
+        TraceDrawerBridge.onDrawerVisibilityChanged = null
         mainHandler.removeCallbacks(flingSettleRunnable)
         mainHandler.removeCallbacks(liveTickRunnable)
         liveTickScheduled = false
         detachOverlay()
+    }
+
+    private fun openTraceDrawer(scope: TraceScope) {
+        TraceDrawerBridge.update(lastState, lastAnchor, streamingBaselineCallId)
+        TraceDrawerActivity.launch(context, scope)
     }
 
     private fun scheduleLiveTick() {
@@ -421,8 +406,8 @@ class OverlayController(
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.END
-            x = manualX
-            y = manualY
+            x = dp(16)
+            y = dp(96)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
@@ -450,8 +435,7 @@ class OverlayController(
 
     private fun updateLiveCanvasWindow(anchor: ViewportAnchor, safeVp: Rect?, screenWidth: Int) {
         val canvasRect = anchor.liveCanvasRect
-        // Live trace exists ONLY while AI is generating; once answer finishes, destroy it immediately
-        if (!anchor.isStreaming || canvasRect == null) {
+        if (!anchor.isStreaming || canvasRect == null || drawerActivityOpen) {
             detachLiveCanvas()
             return
         }
@@ -472,7 +456,6 @@ class OverlayController(
             scheduleLiveTick()
         }
 
-        // Smooth viewport clipping + fade-out when user scrolls up to browse history
         if (safeVp != null) {
             val visTop = maxOf(canvasRect.top, safeVp.top)
             val visBottom = minOf(canvasRect.bottom, safeVp.bottom)
@@ -554,7 +537,7 @@ class OverlayController(
     private fun rebuildLiveCanvasContent() {
         val container = liveCanvasContainer ?: return
         val rect = activeCanvasRect ?: return
-        val cluster = SessionClusterer.cluster(lastState.calls, pinnedSessionId)
+        val cluster = SessionClusterer.cluster(lastState.calls, null)
         val now = SystemClock.uptimeMillis()
         val elapsedMap = HashMap<Long, Long>()
         for (call in lastState.calls.take(6)) {
@@ -568,21 +551,16 @@ class OverlayController(
             streamingBaselineCallId = streamingBaselineCallId,
             canvasWidthPx = rect.width(),
             maxCanvasHeightPx = rect.height(),
-            expandedCallId = expandedCallId,
+            expandedCallId = expandedLiveCallId,
             liveElapsedMs = elapsedMap,
             revealChars = revealProgress,
             cursorVisible = cursorVisible,
             toksPerSec = currentTurnToksPerSec(allowThreadFallback = false),
             onToggleCall = { id ->
-                expandedCallId = if (expandedCallId == id) null else id
+                expandedLiveCallId = if (expandedLiveCallId == id) null else id
                 rebuildLiveCanvasContent()
             },
-            onOpenFullDrawer = {
-                expanded = true
-                detachLiveCanvas()
-                rebuildContent()
-                updateViewportAnchor(lastAnchor)
-            },
+            onOpenFullDrawer = { openTraceDrawer(TraceScope.THIS_TURN) },
         )
         container.removeAllViews()
         container.addView(liveView)
@@ -602,188 +580,70 @@ class OverlayController(
 
     private fun rebuildContent() {
         val container = rootContainer ?: return
-        val cluster = SessionClusterer.cluster(lastState.calls, pinnedSessionId)
+        val cluster = SessionClusterer.cluster(lastState.calls, null)
 
-        val contentView: View = when {
-            expanded -> {
-                container.clipBounds = null
-                container.visibility = View.VISIBLE
-                container.alpha = 1f
-                builder.buildDrawer(
-                    state = lastState,
-                    cluster = cluster,
-                    scope = selectedScope,
-                    activeThreadKey = lastAnchor?.activeThreadKey,
-                    activeThreadTitle = lastAnchor?.activeThreadTitle,
-                    activeTurnHash = lastAnchor?.activeTurnHash,
-                    activePromptPreview = lastAnchor?.activePromptPreview,
-                    domSubagentCount = lastAnchor?.domSubagentCount ?: 0,
-                    turnToksPerSec = currentTurnToksPerSec(),
-                    turnIsStreaming = lastAnchor?.isStreaming == true,
-                    showAllSessions = showAllSessions,
-                    expandedCallId = expandedCallId,
-                    isManualPosition = userDragged || drawerDragged,
-                    onSelectScope = { nextScope ->
-                        selectedScope = nextScope
-                        rebuildContent()
-                    },
-                    onSnapToAnchor = {
-                        userDragged = false
-                        drawerDragged = false
-                        expanded = false
-                        rebuildContent()
-                        updateViewportAnchor(lastAnchor)
-                        container.post { if (!expanded) updateViewportAnchor(lastAnchor) }
-                    },
-                    onCollapse = {
-                        expanded = false
-                        rebuildContent()
-                        updateViewportAnchor(lastAnchor)
-                        container.post { if (!expanded) updateViewportAnchor(lastAnchor) }
-                    },
-                    onPinSession = { sid ->
-                        showAllSessions = false
-                        pinnedSessionId = sid
-                        rebuildContent()
-                    },
-                    onShowAll = {
-                        showAllSessions = true
-                        rebuildContent()
-                    },
-                    onToggleCall = { id ->
-                        expandedCallId = if (expandedCallId == id) null else id
-                        rebuildContent()
-                    },
-                ).also { drawerView ->
-                    val dragHandle = drawerView.findViewWithTag<View>("drawer_drag_handle") ?: drawerView
-                    attachDragBehavior(dragHandle, isDrawer = true)
-                }
+        val contentView: View = if (showingDrawerBar && activeDrawerBarRect != null) {
+            val threadKey = lastAnchor?.activeThreadKey
+            val threadCount = if (threadKey != null) {
+                lastState.calls.count { it.binding?.threadKey == threadKey }
+            } else {
+                0
             }
-            showingDrawerBar && activeDrawerBarRect != null -> {
-                val threadKey = lastAnchor?.activeThreadKey
-                val threadCount = if (threadKey != null) {
-                    lastState.calls.count { it.binding?.threadKey == threadKey }
-                } else {
-                    0
-                }
-                builder.buildDrawerThreadBar(
-                    threadTitle = lastAnchor?.activeThreadTitle,
-                    threadCallCount = threadCount,
-                    totalCallCount = lastState.calls.size,
-                    maxWidthPx = activeDrawerBarRect!!.width(),
-                    onOpenThreadTraces = {
-                        selectedScope = if (threadCount > 0) TraceScope.THIS_THREAD else TraceScope.ALL
-                        expanded = true
-                        rebuildContent()
-                        updateViewportAnchor(lastAnchor)
-                    },
-                )
+            builder.buildDrawerThreadBar(
+                threadTitle = lastAnchor?.activeThreadTitle,
+                threadCallCount = threadCount,
+                totalCallCount = lastState.calls.size,
+                maxWidthPx = activeDrawerBarRect!!.width(),
+                onOpenThreadTraces = {
+                    val scope = if (threadCount > 0) TraceScope.THIS_THREAD else TraceScope.ALL
+                    openTraceDrawer(scope)
+                },
+            )
+        } else {
+            val turnHash = lastAnchor?.activeTurnHash
+            val threadKey = lastAnchor?.activeThreadKey
+            val hasActiveScope = threadKey != null || turnHash != null
+            val turnCalls = if (turnHash != null) {
+                lastState.calls.filter { it.binding?.turnHash == turnHash }
+            } else {
+                emptyList()
             }
-            else -> {
-                val turnHash = lastAnchor?.activeTurnHash
-                val threadKey = lastAnchor?.activeThreadKey
-                val hasActiveScope = threadKey != null || turnHash != null
-                val turnCalls = if (turnHash != null) {
-                    lastState.calls.filter { it.binding?.turnHash == turnHash }
-                } else {
-                    emptyList()
+            val threadCalls = if (threadKey != null) {
+                lastState.calls.filter { it.binding?.threadKey == threadKey }
+            } else {
+                emptyList()
+            }
+            val scopedRunningCount = when {
+                lastAnchor?.isStreaming == true -> lastState.calls.count {
+                    it.status == CallStatus.RUNNING &&
+                        ((turnHash != null && it.binding?.turnHash == turnHash) || it.id > streamingBaselineCallId)
                 }
-                val threadCalls = if (threadKey != null) {
-                    lastState.calls.filter { it.binding?.threadKey == threadKey }
-                } else {
-                    emptyList()
-                }
-                val scopedRunningCount = when {
-                    lastAnchor?.isStreaming == true -> lastState.calls.count {
-                        it.status == CallStatus.RUNNING &&
-                            ((turnHash != null && it.binding?.turnHash == turnHash) || it.id > streamingBaselineCallId)
+                turnCalls.isNotEmpty() -> turnCalls.count { it.status == CallStatus.RUNNING }
+                threadCalls.isNotEmpty() -> threadCalls.count { it.status == CallStatus.RUNNING }
+                else -> 0
+            }
+            builder.buildPill(
+                state = lastState,
+                cluster = cluster,
+                maxWidthPx = lastPillMaxWidthPx,
+                turnCallCount = turnCalls.size,
+                threadCallCount = threadCalls.size,
+                scopedRunningCount = scopedRunningCount,
+                hasActiveScope = hasActiveScope,
+                turnToksPerSec = currentTurnToksPerSec(),
+                onToggleExpand = {
+                    val scope = when {
+                        turnCalls.isNotEmpty() || lastAnchor?.isStreaming == true -> TraceScope.THIS_TURN
+                        threadKey != null -> TraceScope.THIS_THREAD
+                        else -> TraceScope.ALL
                     }
-                    turnCalls.isNotEmpty() -> turnCalls.count { it.status == CallStatus.RUNNING }
-                    threadCalls.isNotEmpty() -> threadCalls.count { it.status == CallStatus.RUNNING }
-                    else -> 0
-                }
-                builder.buildPill(
-                    state = lastState,
-                    cluster = cluster,
-                    maxWidthPx = lastPillMaxWidthPx,
-                    turnCallCount = turnCalls.size,
-                    threadCallCount = threadCalls.size,
-                    scopedRunningCount = scopedRunningCount,
-                    hasActiveScope = hasActiveScope,
-                    turnToksPerSec = currentTurnToksPerSec(),
-                    onToggleExpand = {
-                        selectedScope = when {
-                            turnCalls.isNotEmpty() || lastAnchor?.isStreaming == true -> TraceScope.THIS_TURN
-                            threadKey != null -> TraceScope.THIS_THREAD
-                            else -> TraceScope.ALL
-                        }
-                        expanded = true
-                        rebuildContent()
-                        updateViewportAnchor(lastAnchor)
-                    },
-                ).also { pill ->
-                    attachDragBehavior(pill)
-                }
-            }
+                    openTraceDrawer(scope)
+                },
+            )
         }
 
         container.removeAllViews()
         container.addView(contentView)
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun attachDragBehavior(target: View, isDrawer: Boolean = false) {
-        var initialX = 0
-        var initialY = 0
-        var touchStartX = 0f
-        var touchStartY = 0f
-        var dragged = false
-
-        target.setOnTouchListener { _, event ->
-            val lp = layoutParams ?: return@setOnTouchListener false
-            val container = rootContainer ?: return@setOnTouchListener false
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initialX = lp.x
-                    initialY = lp.y
-                    touchStartX = event.rawX
-                    touchStartY = event.rawY
-                    dragged = false
-                    // Return true on drawer header so ACTION_MOVE events continue streaming
-                    isDrawer
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (touchStartX - event.rawX).toInt()
-                    val dy = (event.rawY - touchStartY).toInt()
-                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
-                        dragged = true
-                        container.clipBounds = null
-                        val maxX = (context.resources.displayMetrics.widthPixels - dp(64)).coerceAtLeast(8)
-                        val maxY = (context.resources.displayMetrics.heightPixels - dp(80)).coerceAtLeast(48)
-                        lp.x = (initialX + dx).coerceIn(8, maxX)
-                        lp.y = (initialY + dy).coerceIn(48, maxY)
-                        if (isDrawer) {
-                            drawerDragged = true
-                            drawerManualX = lp.x
-                            drawerManualY = lp.y
-                        } else {
-                            userDragged = true
-                            manualX = lp.x
-                            manualY = lp.y
-                        }
-                        try {
-                            windowManager.updateViewLayout(container, lp)
-                        } catch (_: Exception) {
-                        }
-                        true
-                    } else {
-                        isDrawer
-                    }
-                }
-                MotionEvent.ACTION_UP -> dragged
-                else -> false
-            }
-        }
     }
 
     private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()

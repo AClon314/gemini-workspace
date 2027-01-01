@@ -155,7 +155,6 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
                 nodeTracker.clearCache()
                 if (isCandidate) {
                     overlayManuallyDisabled = false
-                    overlayController.resetManualDrag()
                 }
             }
 

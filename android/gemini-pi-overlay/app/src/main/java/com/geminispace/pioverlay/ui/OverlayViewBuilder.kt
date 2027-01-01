@@ -529,9 +529,7 @@ class OverlayViewBuilder(private val context: Context) {
         turnIsStreaming: Boolean = false,
         showAllSessions: Boolean,
         expandedCallId: Long?,
-        isManualPosition: Boolean = false,
         onSelectScope: (TraceScope) -> Unit,
-        onSnapToAnchor: (() -> Unit)? = null,
         onCollapse: () -> Unit,
         onPinSession: (String?) -> Unit,
         onShowAll: () -> Unit,
@@ -540,8 +538,8 @@ class OverlayViewBuilder(private val context: Context) {
         val p = OverlayPalette.forContext(context)
         val screenWidth = context.resources.displayMetrics.widthPixels
         val screenHeight = context.resources.displayMetrics.heightPixels
-        val drawerWidth = minOf(dp(360), (screenWidth * 0.92f).toInt())
-        val maxBodyHeight = (screenHeight * 0.48f).toInt()
+        val drawerWidth = minOf(dp(380), (screenWidth * 0.94f).toInt())
+        val maxBodyHeight = (screenHeight * 0.58f).toInt()
 
         return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -549,16 +547,15 @@ class OverlayViewBuilder(private val context: Context) {
             elevation = dp(10).toFloat()
             layoutParams = ViewGroup.LayoutParams(drawerWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
 
-            // Header (draggable handle)
+            // Header
             addView(LinearLayout(context).apply {
-                tag = "drawer_drag_handle"
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(56)
+                minimumHeight = dp(52)
                 setPadding(dp(14), dp(6), dp(8), dp(6))
 
                 addView(TextView(context).apply {
-                    text = "⠿ Gemini Trace"
+                    text = "Gemini Trace"
                     setTextColor(p.text)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -567,29 +564,15 @@ class OverlayViewBuilder(private val context: Context) {
 
                 addView(statusPill(state.connectionState, p))
 
-                if (isManualPosition && onSnapToAnchor != null) {
-                    addView(TextView(context).apply {
-                        text = "⌖"
-                        gravity = Gravity.CENTER
-                        minimumWidth = dp(48)
-                        minimumHeight = dp(48)
-                        setTextColor(p.accent)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                        background = roundedBg(p.accentSoft, null, 24)
-                        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(6) }
-                        setOnClickListener { onSnapToAnchor() }
-                    })
-                }
-
                 addView(TextView(context).apply {
-                    text = "▾"
+                    text = "✕"
                     gravity = Gravity.CENTER
-                    minimumWidth = dp(48)
-                    minimumHeight = dp(48)
+                    minimumWidth = dp(44)
+                    minimumHeight = dp(44)
                     setTextColor(p.text)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-                    background = roundedBg(p.tonal, null, 24)
-                    layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(6) }
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                    background = roundedBg(p.tonal, null, 22)
+                    layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) }
                     setOnClickListener { onCollapse() }
                 })
             })
@@ -927,8 +910,8 @@ class OverlayViewBuilder(private val context: Context) {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(6) }
 
-            val sheetTitle = "$toolName · $title"
-            val previewBody = if (body.length > 1_200) "${body.take(1_200)}\n…" else body
+            val clipLabel = "$toolName · $title"
+            val displayBody = if (body.length > 4_000) "${body.take(4_000)}\n…" else body
 
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -943,22 +926,6 @@ class OverlayViewBuilder(private val context: Context) {
                 })
 
                 addView(TextView(context).apply {
-                    text = "选字"
-                    setTextColor(p.accent)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    background = roundedBg(p.accentSoft, null, 8)
-                    setPadding(dp(7), dp(2), dp(7), dp(2))
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { marginEnd = dp(6) }
-                    setOnClickListener {
-                        TextSelectActivity.launch(context, sheetTitle, body)
-                    }
-                })
-
-                addView(TextView(context).apply {
                     text = "复制"
                     setTextColor(p.accent)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
@@ -967,7 +934,7 @@ class OverlayViewBuilder(private val context: Context) {
                     setPadding(dp(7), dp(2), dp(7), dp(2))
                     setOnClickListener { view ->
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText(sheetTitle, body))
+                        cm?.setPrimaryClip(ClipData.newPlainText(clipLabel, body))
                         val tv = view as TextView
                         tv.text = "已复制"
                         tv.postDelayed({ tv.text = "复制" }, 1_200L)
@@ -976,20 +943,20 @@ class OverlayViewBuilder(private val context: Context) {
             })
 
             addView(TextView(context).apply {
-                text = previewBody
+                text = displayBody
                 setTextColor(p.text)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 typeface = Typeface.MONOSPACE
+                setLineSpacing(dp(2).toFloat(), 1f)
+                setTextIsSelectable(true)
+                isFocusable = true
+                isFocusableInTouchMode = true
                 background = roundedBg(p.codeBg, null, 8)
                 setPadding(dp(8), dp(6), dp(8), dp(6))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { topMargin = dp(3) }
-                setOnLongClickListener {
-                    TextSelectActivity.launch(context, sheetTitle, body)
-                    true
-                }
             })
         }
 
