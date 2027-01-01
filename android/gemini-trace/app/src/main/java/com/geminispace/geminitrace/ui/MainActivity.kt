@@ -107,19 +107,24 @@ class MainActivity : Activity() {
         window.statusBarColor = p.surface
         @Suppress("DEPRECATION")
         window.navigationBarColor = p.surface
+        val decor = window.decorView
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
             val appearance = if (p.isDark) 0 else {
                 android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                     android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             }
-            window.insetsController?.setSystemBarsAppearance(
-                appearance,
-                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-            )
+            decor.post {
+                runCatching {
+                    window.insetsController?.setSystemBarsAppearance(
+                        appearance,
+                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                            android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                    )
+                }
+            }
         } else if (!p.isDark) {
             @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            decor.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
         }
 
         val root = LinearLayout(this).apply {
