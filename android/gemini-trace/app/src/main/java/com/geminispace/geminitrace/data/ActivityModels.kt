@@ -168,11 +168,18 @@ data class GeminiTraceConfig(
     val serverUrl: String = DEFAULT_SERVER_URL,
     val onlyOverGemini: Boolean = true,
     val language: String = "auto",
+    val liveRefreshIntervalMs: Long = DEFAULT_LIVE_REFRESH_MS,
 ) {
     val normalizedServerUrl: String
         get() = serverUrl.trim().trimEnd('/').ifEmpty { DEFAULT_SERVER_URL }
 
+    val clampedLiveRefreshIntervalMs: Long
+        get() = liveRefreshIntervalMs.coerceIn(MIN_LIVE_REFRESH_MS, MAX_LIVE_REFRESH_MS)
+
     companion object {
         val DEFAULT_SERVER_URL: String = BuildConfig.DEFAULT_SERVER_URL
+        const val DEFAULT_LIVE_REFRESH_MS: Long = 500L
+        const val MIN_LIVE_REFRESH_MS: Long = 200L
+        const val MAX_LIVE_REFRESH_MS: Long = 5000L
     }
 }

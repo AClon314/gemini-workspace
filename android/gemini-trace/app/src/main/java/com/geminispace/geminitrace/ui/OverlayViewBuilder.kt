@@ -7,15 +7,20 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.BackgroundColorSpan
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.geminispace.geminitrace.data.ActivityCallRecord
 import com.geminispace.geminitrace.data.CallStatus
 import com.geminispace.geminitrace.data.ClusterView
@@ -235,6 +240,7 @@ class OverlayViewBuilder(private val context: Context) {
         cursorVisible: Boolean,
         toksPerSec: Double? = null,
         onToggleCall: (Long) -> Unit,
+        onSelectionActive: (Boolean) -> Unit = {},
         onOpenFullDrawer: () -> Unit,
         onEmergencyKill: (() -> Unit)? = null,
     ): LinearLayout {
@@ -338,6 +344,7 @@ class OverlayViewBuilder(private val context: Context) {
                         cursorVisible = cursorVisible,
                         p = p,
                         onClick = { onToggleCall(call.id) },
+                        onSelectionActive = onSelectionActive,
                     ),
                 )
             }
@@ -358,6 +365,11 @@ class OverlayViewBuilder(private val context: Context) {
         }
     }
 
+    private fun formatSingleLineMetrics(durationText: String, toksPerSec: Double?): String {
+        val speed = toksPerSec?.takeIf { it > 0.1 }
+        return if (speed != null) "$durationText · ${formatToksPerSec(speed)}" else durationText
+    }
+
     private fun buildLiveExecutionRow(
         call: ActivityCallRecord,
         seqNum: Int,
@@ -368,6 +380,7 @@ class OverlayViewBuilder(private val context: Context) {
         cursorVisible: Boolean,
         p: OverlayPalette,
         onClick: () -> Unit,
+        onSelectionActive: (Boolean) -> Unit = {},
     ): LinearLayout {
         val isRunning = call.status == CallStatus.RUNNING
         val (glyph, glyphColor) = when (call.status) {
@@ -376,27 +389,337 @@ class OverlayViewBuilder(private val context: Context) {
             CallStatus.ERROR -> Pair("✕", p.err)
         }
         val argSummary = formatPiCommandLine(call)
+        val metricsLine = formatSingleLineMetrics(SessionClusterer.formatDuration(elapsedMs), call.toksPerSec)
+        val rowBg = if (isRunning) p.tonal else p.card
+        val rowBorder = if (isRunning) p.accent else p.border
+
+        // 1. Completed & collapsed: ultra-compact single-line row (tool_name + textarea + single-line ms/tok/s)
+        if (!isRunning && !expanded) {
+            val inlineText = argSummary.ifBlank {
+                call.outputPreview.trim().replace('\n', ' ').take(120)
+            }.replace('\n', ' ')
+
+            return LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg(rowBg, rowBorder, 12)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(5) }
+                setPadding(dp(9), dp(7), dp(9), dp(7))
+                setOnClickListener { onClick() }
+
+                addView(TextView(context).apply {
+                    text = glyph
+                    setTextColor(glyphColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    typeface = Typeface.DEFAULT_BOLD
+                })
+
+                addView(TextView(context).apply {
+                    text = "#$seqNum"
+                    setTextColor(p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                    typeface = Typeface.MONOSPACE
+                    fontFeatureSettings = "tnum"
+                    setPadding(dp(4), 0, 0, 0)
+                })
+
+                addView(TextView(context).apply {
+                    text = call.tool
+                    setTextColor(p.text)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(dp(5), 0, 0, 0)
+                })
+
+                addView(TextView(context).apply {
+                    text = inlineText
+                    setTextColor(p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f)
+                    typeface = Typeface.MONOSPACE
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    if (inlineText.isNotBlank()) {
+                        background = roundedBg(p.codeBg, null, 6)
+                        setPadding(dp(5), dp(2), dp(5), dp(2))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = dp(6)
+                        marginEnd = dp(6)
+                    }
+                })
+
+                addView(TextView(context).apply {
+                    text = metricsLine
+                    setTextColor(p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f)
+                    typeface = Typeface.MONOSPACE
+                    fontFeatureSettings = "tnum"
+                    maxLines = 1
+                })
+            }
+        }
+
+        // 2. Completed & expanded: stays in floating overlay with drag-to-select partial text + inline copy bar
+        if (!isRunning && expanded) {
+            val fullText = buildString {
+                if (argSummary.isNotBlank()) {
+                    append(argSummary)
+                }
+                if (call.outputPreview.isNotBlank()) {
+                    if (isNotEmpty()) append("\n")
+                    append(call.outputPreview.trim().take(1200))
+                }
+            }.ifBlank { call.argsJson.take(1200) }
+
+            return LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBg(rowBg, p.accent, 14)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(6) }
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+
+                // Header (click to collapse)
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setOnClickListener {
+                        onSelectionActive(false)
+                        onClick()
+                    }
+
+                    addView(TextView(context).apply {
+                        text = glyph
+                        setTextColor(glyphColor)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                        typeface = Typeface.DEFAULT_BOLD
+                    })
+
+                    addView(TextView(context).apply {
+                        text = "#$seqNum"
+                        setTextColor(p.muted)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                        typeface = Typeface.MONOSPACE
+                        fontFeatureSettings = "tnum"
+                        setPadding(dp(5), 0, 0, 0)
+                    })
+
+                    addView(TextView(context).apply {
+                        text = call.tool
+                        setTextColor(p.text)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginStart = dp(6)
+                            marginEnd = dp(6)
+                        }
+                    })
+
+                    addView(TextView(context).apply {
+                        text = metricsLine
+                        setTextColor(p.muted)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                        typeface = Typeface.MONOSPACE
+                        fontFeatureSettings = "tnum"
+                        maxLines = 1
+                    })
+
+                    addView(TextView(context).apply {
+                        text = "▴"
+                        setTextColor(p.muted)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        setPadding(dp(6), 0, 0, 0)
+                    })
+                })
+
+                // Overlay-safe partial text selection (drag or tap word, no native ActionMode/Activity needed)
+                var selStart = -1
+                var selEnd = -1
+                val highlightColor = if (p.isDark) Color.parseColor("#665E97F6") else Color.parseColor("#550B57D0")
+                lateinit var selectionHint: TextView
+                lateinit var copySelBtn: TextView
+
+                fun updateSelectionUi(tv: TextView) {
+                    val hasRange = selStart >= 0 && selEnd > selStart && selEnd <= fullText.length
+                    if (hasRange) {
+                        val spannable = SpannableString(fullText)
+                        spannable.setSpan(
+                            BackgroundColorSpan(highlightColor),
+                            selStart,
+                            selEnd,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                        )
+                        tv.text = spannable
+                        selectionHint.text = "已选 ${selEnd - selStart} 字"
+                        copySelBtn.visibility = View.VISIBLE
+                        onSelectionActive(true)
+                    } else {
+                        tv.text = fullText
+                        selectionHint.text = "拖动可局部选字"
+                        copySelBtn.visibility = View.GONE
+                        onSelectionActive(false)
+                    }
+                }
+
+                val selectableTv = TextView(context).apply {
+                    text = fullText
+                    setTextColor(p.text)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f)
+                    typeface = Typeface.MONOSPACE
+                    background = roundedBg(p.codeBg, p.border, 10)
+                    setPadding(dp(8), dp(6), dp(8), dp(6))
+                    maxLines = 24
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = dp(6) }
+
+                    var anchorIdx = -1
+                    var dragged = false
+                    setOnTouchListener { v, ev ->
+                        val tv = v as TextView
+                        val idx = tv.getOffsetForPosition(ev.x, ev.y).coerceIn(0, fullText.length)
+                        when (ev.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                tv.parent?.requestDisallowInterceptTouchEvent(true)
+                                anchorIdx = idx
+                                dragged = false
+                                onSelectionActive(true)
+                                true
+                            }
+                            MotionEvent.ACTION_MOVE -> {
+                                if (anchorIdx >= 0 && idx != anchorIdx) {
+                                    dragged = true
+                                    selStart = minOf(anchorIdx, idx)
+                                    selEnd = maxOf(anchorIdx, idx)
+                                    updateSelectionUi(tv)
+                                }
+                                true
+                            }
+                            MotionEvent.ACTION_UP -> {
+                                tv.parent?.requestDisallowInterceptTouchEvent(false)
+                                if (!dragged && fullText.isNotEmpty()) {
+                                    // Single tap selects token/word under finger (or clears if tapping inside active selection)
+                                    if (selStart in 0 until selEnd && idx in selStart until selEnd) {
+                                        selStart = -1
+                                        selEnd = -1
+                                    } else {
+                                        val pIdx = idx.coerceIn(0, fullText.length - 1)
+                                        var s = pIdx
+                                        var e = pIdx + 1
+                                        while (s > 0 && !fullText[s - 1].isWhitespace()) s--
+                                        while (e < fullText.length && !fullText[e].isWhitespace()) e++
+                                        selStart = s
+                                        selEnd = e
+                                    }
+                                    updateSelectionUi(tv)
+                                }
+                                true
+                            }
+                            MotionEvent.ACTION_CANCEL -> {
+                                tv.parent?.requestDisallowInterceptTouchEvent(false)
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                }
+                addView(selectableTv)
+
+                // Inline action strip for partial copy / full copy / collapse
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = dp(6) }
+
+                    selectionHint = TextView(context).apply {
+                        text = "拖动可局部选字"
+                        setTextColor(p.muted)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    addView(selectionHint)
+
+                    copySelBtn = TextView(context).apply {
+                        text = "复制选中"
+                        visibility = View.GONE
+                        setTextColor(p.accentText)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f)
+                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                        background = roundedBg(p.accentSoft, null, 10)
+                        setPadding(dp(8), dp(4), dp(8), dp(4))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { marginEnd = dp(6) }
+                        setOnClickListener {
+                            if (selStart >= 0 && selEnd > selStart && selEnd <= fullText.length) {
+                                val snippet = fullText.substring(selStart, selEnd)
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Gemini Trace Selection", snippet))
+                                Toast.makeText(context, "已复制选中内容", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    addView(copySelBtn)
+
+                    addView(TextView(context).apply {
+                        text = "复制全部"
+                        setTextColor(p.text)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f)
+                        background = roundedBg(p.tonal, p.border, 10)
+                        setPadding(dp(8), dp(4), dp(8), dp(4))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { marginEnd = dp(6) }
+                        setOnClickListener {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Gemini Trace Call", fullText))
+                            Toast.makeText(context, "已复制全部", Toast.LENGTH_SHORT).show()
+                        }
+                    })
+
+                    addView(TextView(context).apply {
+                        text = "收起"
+                        setTextColor(p.muted)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f)
+                        background = roundedBg(p.tonal, p.border, 10)
+                        setPadding(dp(8), dp(4), dp(8), dp(4))
+                        setOnClickListener {
+                            onSelectionActive(false)
+                            onClick()
+                        }
+                    })
+                })
+            }
+        }
+
+        // 3. Running call: keep current multi-line layout, with single-line metrics (no ms/tok/s wrap)
         val fullStreamText = buildString {
             if (argSummary.isNotBlank()) {
                 append(argSummary)
-            }
-            if (!isRunning && call.outputPreview.isNotBlank() && (isLatest || expanded)) {
-                if (isNotEmpty()) append("\n")
-                append(call.outputPreview.trim().take(if (expanded) 900 else 220))
             }
         }
         val shownText = if (fullStreamText.isBlank()) {
             ""
         } else if (revealLimit != null && revealLimit < fullStreamText.length) {
             fullStreamText.take(revealLimit) + if (cursorVisible) "▍" else ""
-        } else if (isRunning) {
-            fullStreamText + if (cursorVisible) " ▍" else ""
         } else {
-            fullStreamText
+            fullStreamText + if (cursorVisible) " ▍" else ""
         }
-
-        val rowBg = if (isRunning) p.tonal else p.card
-        val rowBorder = if (isRunning) p.accent else p.border
 
         return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -408,7 +731,7 @@ class OverlayViewBuilder(private val context: Context) {
             setPadding(dp(10), dp(8), dp(10), dp(8))
             setOnClickListener { onClick() }
 
-            // Compact tool title + 2-line right-aligned metrics (duration / tok/s)
+            // Compact tool title + single-line right-aligned metrics (no wrap)
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -442,15 +765,16 @@ class OverlayViewBuilder(private val context: Context) {
                     }
                 })
 
-                addView(buildMetricsColumn(
-                    durationText = SessionClusterer.formatDuration(elapsedMs),
-                    toksPerSec = call.toksPerSec,
-                    isRunning = isRunning,
-                    p = p,
-                ))
+                addView(TextView(context).apply {
+                    text = metricsLine
+                    setTextColor(p.accent)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f)
+                    typeface = Typeface.MONOSPACE
+                    fontFeatureSettings = "tnum"
+                    maxLines = 1
+                })
             })
 
-            // Streaming args & output block (only rendered when non-empty and non-redundant)
             if (shownText.isNotBlank()) {
                 addView(TextView(context).apply {
                     text = shownText
@@ -459,7 +783,7 @@ class OverlayViewBuilder(private val context: Context) {
                     typeface = Typeface.MONOSPACE
                     background = roundedBg(p.codeBg, null, 10)
                     setPadding(dp(8), dp(6), dp(8), dp(6))
-                    maxLines = if (expanded) 24 else if (isLatest || isRunning) 5 else 2
+                    maxLines = if (expanded) 24 else 5
                     ellipsize = TextUtils.TruncateAt.END
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,

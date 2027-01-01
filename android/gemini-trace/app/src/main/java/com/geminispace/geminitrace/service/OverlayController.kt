@@ -17,6 +17,7 @@ import android.widget.FrameLayout
 import android.widget.ScrollView
 import com.geminispace.geminitrace.data.ActivityCallRecord
 import com.geminispace.geminitrace.data.CallStatus
+import com.geminispace.geminitrace.data.GeminiTraceConfig
 import com.geminispace.geminitrace.data.SessionClusterer
 import com.geminispace.geminitrace.data.StreamUiState
 import com.geminispace.geminitrace.ui.M3Motion
@@ -85,9 +86,11 @@ class OverlayController(
     private val revealProgress = HashMap<Long, Int>()
     private var cursorVisible = true
     private var liveTickScheduled = false
+    private var liveRefreshIntervalMs: Long = GeminiTraceConfig.DEFAULT_LIVE_REFRESH_MS
 
     // Live canvas scroll & transition state: stay pinned to top only while user is at top
     private var liveCanvasUserTouching = false
+    private var liveCanvasTextSelecting = false
     private var liveCanvasLastScrollUptimeMs = 0L
     private var liveCanvasSavedScrollY = 0
     private var liveCanvasPinnedToTop = true
@@ -419,10 +422,24 @@ class OverlayController(
         TraceDrawerActivity.launch(context, scope)
     }
 
+    fun setLiveRefreshIntervalMs(intervalMs: Long) {
+        val clamped = intervalMs.coerceIn(
+            GeminiTraceConfig.MIN_LIVE_REFRESH_MS,
+            GeminiTraceConfig.MAX_LIVE_REFRESH_MS,
+        )
+        if (liveRefreshIntervalMs == clamped) return
+        liveRefreshIntervalMs = clamped
+        if (liveTickScheduled) {
+            mainHandler.removeCallbacks(liveTickRunnable)
+            liveTickScheduled = false
+            scheduleLiveTick()
+        }
+    }
+
     private fun scheduleLiveTick() {
         if (liveTickScheduled) return
         liveTickScheduled = true
-        mainHandler.postDelayed(liveTickRunnable, 500L)
+        mainHandler.postDelayed(liveTickRunnable, liveRefreshIntervalMs)
     }
 
     private fun updateWindowPosition(
@@ -607,6 +624,7 @@ class OverlayController(
         showingLiveCanvas = false
         activeCanvasRect = null
         liveCanvasUserTouching = false
+        liveCanvasTextSelecting = false
         liveCanvasLastScrollUptimeMs = 0L
         liveCanvasSavedScrollY = 0
         liveCanvasPinnedToTop = true
@@ -651,7 +669,7 @@ class OverlayController(
         val container = liveCanvasContainer ?: return
         val rect = activeCanvasRect ?: return
         val now = SystemClock.uptimeMillis()
-        if (!force && (liveCanvasUserTouching || now - liveCanvasLastScrollUptimeMs < 350L)) {
+        if (!force && (liveCanvasUserTouching || liveCanvasTextSelecting || now - liveCanvasLastScrollUptimeMs < 350L)) {
             return
         }
 
@@ -693,8 +711,12 @@ class OverlayController(
             cursorVisible = cursorVisible,
             toksPerSec = currentTurnToksPerSec(allowThreadFallback = false),
             onToggleCall = { id ->
+                liveCanvasTextSelecting = false
                 expandedLiveCallId = if (expandedLiveCallId == id) null else id
                 rebuildLiveCanvasContent(force = true)
+            },
+            onSelectionActive = { active ->
+                liveCanvasTextSelecting = active
             },
             onOpenFullDrawer = { openTraceDrawer(TraceScope.THIS_TURN) },
             onEmergencyKill = onEmergencyKill,

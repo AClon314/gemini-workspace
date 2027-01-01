@@ -63,6 +63,7 @@ class MainActivity : Activity() {
     private lateinit var nodeProbeView: TextView
     private lateinit var serverUrlAdvInput: EditText
     private lateinit var onlyOverGeminiCheck: CheckBox
+    private lateinit var liveRefreshInput: EditText
     private lateinit var statusBanner: TextView
 
     private var selectedLanguage: String = "auto"
@@ -450,6 +451,22 @@ class MainActivity : Activity() {
         }
         advancedContainer.addView(onlyOverGeminiCheck)
 
+        advancedContainer.addView(TextView(this).apply {
+            text = I18n.t("android.option.live_refresh_interval")
+            setTextColor(p.muted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, dp(8), 0, dp(4))
+        })
+
+        liveRefreshInput = EditText(this).apply {
+            setText(cfg.clampedLiveRefreshIntervalMs.toString())
+            hint = GeminiTraceConfig.DEFAULT_LIVE_REFRESH_MS.toString()
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+            minHeight = dp(48)
+        }
+        advancedContainer.addView(liveRefreshInput)
+
         statusBanner = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setPadding(dp(10), dp(8), dp(10), dp(8))
@@ -471,6 +488,7 @@ class MainActivity : Activity() {
             minHeight = dp(48)
             setOnClickListener {
                 val next = readCurrentConfig()
+                liveRefreshInput.setText(next.clampedLiveRefreshIntervalMs.toString())
                 configStore.save(next)
                 GeminiFocusAccessibilityService.notifyConfigChanged()
                 val modeLabel = I18n.t("auth.mode.device_key")
@@ -679,10 +697,19 @@ class MainActivity : Activity() {
 
     private fun readCurrentConfig(): GeminiTraceConfig {
         val urlText = if (advancedMode) serverUrlAdvInput.text.toString() else serverUrlSimpleInput.text.toString()
+        val parsedRefresh = if (::liveRefreshInput.isInitialized) {
+            liveRefreshInput.text.toString().trim().toLongOrNull()
+        } else {
+            null
+        } ?: GeminiTraceConfig.DEFAULT_LIVE_REFRESH_MS
         return GeminiTraceConfig(
             serverUrl = urlText,
             onlyOverGemini = onlyOverGeminiCheck.isChecked,
             language = selectedLanguage,
+            liveRefreshIntervalMs = parsedRefresh.coerceIn(
+                GeminiTraceConfig.MIN_LIVE_REFRESH_MS,
+                GeminiTraceConfig.MAX_LIVE_REFRESH_MS,
+            ),
         )
     }
 

@@ -47,6 +47,7 @@
   "android.toast.enable_a11y": "Shizuku unavailable — please enable Gemini Trace in Accessibility Settings",
   "android.dom_probe.prefix": "DOM Probe: {info}",
   "android.option.only_over_gemini": "Show only when Gemini is in foreground",
+  "android.option.live_refresh_interval": "Live trace refresh interval (ms, 200–5000, default 500)",
   "android.option.include_google_app": "Also match Google app (com.google.android.googlequicksearchbox)",
   "android.mode.one_click": "One-Click Mode",
   "android.mode.advanced": "Advanced Mode",

@@ -19,6 +19,13 @@ class ConfigStore(context: Context) {
                 ?: GeminiTraceConfig.DEFAULT_SERVER_URL,
             onlyOverGemini = source.getBoolean(KEY_ONLY_OVER_GEMINI, true),
             language = source.getString(KEY_LANGUAGE, "auto") ?: "auto",
+            liveRefreshIntervalMs = source.getLong(
+                KEY_LIVE_REFRESH_MS,
+                GeminiTraceConfig.DEFAULT_LIVE_REFRESH_MS,
+            ).coerceIn(
+                GeminiTraceConfig.MIN_LIVE_REFRESH_MS,
+                GeminiTraceConfig.MAX_LIVE_REFRESH_MS,
+            ),
         )
     }
 
@@ -27,6 +34,7 @@ class ConfigStore(context: Context) {
             putString(KEY_SERVER_URL, config.normalizedServerUrl)
             putBoolean(KEY_ONLY_OVER_GEMINI, config.onlyOverGemini)
             putString(KEY_LANGUAGE, config.language)
+            putLong(KEY_LIVE_REFRESH_MS, config.clampedLiveRefreshIntervalMs)
         }
     }
 
@@ -36,5 +44,6 @@ class ConfigStore(context: Context) {
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_ONLY_OVER_GEMINI = "only_over_gemini"
         private const val KEY_LANGUAGE = "language"
+        private const val KEY_LIVE_REFRESH_MS = "live_refresh_interval_ms"
     }
 }

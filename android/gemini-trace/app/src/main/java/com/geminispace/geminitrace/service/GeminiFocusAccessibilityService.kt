@@ -163,6 +163,9 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         overlayManuallyDisabled = false
         val cfg = configStore.load()
         I18n.init(this, cfg.language)
+        if (::overlayController.isInitialized) {
+            overlayController.setLiveRefreshIntervalMs(cfg.clampedLiveRefreshIntervalMs)
+        }
         streamClient.start(cfg)
         val pkg = _foregroundPackage.value ?: rootInActiveWindow?.packageName?.toString()
         if (pkg != null && _foregroundPackage.value == null) {

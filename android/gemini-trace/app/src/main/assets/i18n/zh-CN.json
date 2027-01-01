@@ -47,6 +47,7 @@
   "android.toast.enable_a11y": "未检测到可用 Shizuku，请在无障碍设置中手动开启 Gemini Trace",
   "android.dom_probe.prefix": "DOM 探测：{info}",
   "android.option.only_over_gemini": "仅在 Gemini 前台时显示",
+  "android.option.live_refresh_interval": "实时追踪刷新间隔 (ms，范围 200–5000，默认 500)",
   "android.option.include_google_app": "同时匹配 Google 应用 (com.google.android.googlequicksearchbox)",
   "android.mode.one_click": "一键模式",
   "android.mode.advanced": "高级模式",
