@@ -152,10 +152,11 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
 
     private fun onAnchorUpdated(anchor: ViewportAnchor, cfg: com.geminiworkspace.pioverlay.data.PiOverlayConfig) {
         if (anchor.isStreaming && !wasStreaming) {
-            // Snapshot highest call ID before this turn starts so only calls triggered during this turn get bound
+            // Snapshot highest call ID before this turn starts so only calls triggered during this turn get bound & shown
             streamingBaselineMaxCallId = streamClient.state.value.calls
                 .filter { it.status != CallStatus.RUNNING }
                 .maxOfOrNull { it.id } ?: 0L
+            overlayController.setStreamingBaselineCallId(streamingBaselineMaxCallId)
         }
         wasStreaming = anchor.isStreaming
         lastAnchor = anchor
@@ -171,6 +172,12 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
     }
 
     private fun maybeBindLiveCalls(uiState: StreamUiState) {
+        if (streamingBaselineMaxCallId == 0L && uiState.calls.isNotEmpty()) {
+            streamingBaselineMaxCallId = uiState.calls
+                .filter { it.status != CallStatus.RUNNING }
+                .maxOfOrNull { it.id } ?: 0L
+            overlayController.setStreamingBaselineCallId(streamingBaselineMaxCallId)
+        }
         val anchor = lastAnchor ?: return
         if (!anchor.isStreaming) return
         val threadKey = anchor.activeThreadKey ?: return

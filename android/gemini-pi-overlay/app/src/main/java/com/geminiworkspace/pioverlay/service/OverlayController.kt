@@ -69,6 +69,11 @@ class OverlayController(
     private var activeDrawerBarRect: Rect? = null
     private var showingLiveCanvas = false
     private var showingDrawerBar = false
+    private var streamingBaselineCallId: Long = 0L
+
+    fun setStreamingBaselineCallId(baselineId: Long) {
+        streamingBaselineCallId = baselineId
+    }
 
     // Live streaming token reveal + ticking elapsed timers for Pi Live Canvas
     private val callFirstSeenUptimeMs = HashMap<Long, Long>()
@@ -266,9 +271,11 @@ class OverlayController(
         val viewWidth = container.width.takeIf { it > 0 } ?: dp(180)
         val anchorRect = anchor.anchorRect
         val slotRect = anchor.actionBarSlotRect
+        val topBarSlot = anchor.topBarSlotRect
         val desiredTop: Int
         val desiredEndMargin: Int
         val desiredMaxPillWidthPx: Int?
+        var clipToSafeViewport = true
 
         when {
             anchor.anchorMode == AnchorMode.ACTION_BAR_INLINE && slotRect != null -> {
@@ -276,11 +283,12 @@ class OverlayController(
                 desiredEndMargin = (screenWidth - slotRect.right + dp(4)).coerceAtLeast(dp(8))
                 desiredMaxPillWidthPx = (slotRect.width() - dp(8)).coerceAtLeast(dp(72))
             }
-            anchorRect != null && (anchor.anchorMode == AnchorMode.AGENT_CARD_HEADER ||
-                anchor.anchorMode == AnchorMode.STREAMING_CANVAS) -> {
-                desiredTop = anchorRect.top + dp(6)
-                desiredEndMargin = (screenWidth - anchorRect.right).coerceAtLeast(dp(12))
-                desiredMaxPillWidthPx = null
+            topBarSlot != null -> {
+                // Dock cleanly inside Gemini's empty TopBar slot (between model title and right icons) — zero overlap with AI answer text
+                desiredTop = topBarSlot.centerY() - (viewHeight / 2)
+                desiredEndMargin = (screenWidth - topBarSlot.right).coerceAtLeast(dp(12))
+                desiredMaxPillWidthPx = (topBarSlot.width() - dp(4)).coerceAtLeast(dp(72))
+                clipToSafeViewport = false
             }
             anchorRect != null && anchor.anchorMode == AnchorMode.MESSAGE_TURN_BOTTOM -> {
                 desiredTop = (anchorRect.bottom - viewHeight - dp(6)).coerceAtLeast(anchorRect.top + dp(4))
@@ -300,19 +308,22 @@ class OverlayController(
         }
 
         val desiredBottom = desiredTop + viewHeight
-        if (desiredBottom <= safeVp.top || desiredTop >= safeVp.bottom) {
+        if (clipToSafeViewport && (desiredBottom <= safeVp.top || desiredTop >= safeVp.bottom)) {
             container.visibility = View.GONE
             return
         }
 
         container.visibility = View.VISIBLE
 
-        val clipTop = (safeVp.top - desiredTop).coerceAtLeast(0)
-        val clipBottom = (viewHeight - (desiredBottom - safeVp.bottom).coerceAtLeast(0))
-            .coerceIn(clipTop, viewHeight)
-
-        if (clipTop > 0 || clipBottom < viewHeight) {
-            container.clipBounds = Rect(0, clipTop, viewWidth, clipBottom)
+        if (clipToSafeViewport) {
+            val clipTop = (safeVp.top - desiredTop).coerceAtLeast(0)
+            val clipBottom = (viewHeight - (desiredBottom - safeVp.bottom).coerceAtLeast(0))
+                .coerceIn(clipTop, viewHeight)
+            if (clipTop > 0 || clipBottom < viewHeight) {
+                container.clipBounds = Rect(0, clipTop, viewWidth, clipBottom)
+            } else {
+                container.clipBounds = null
+            }
         } else {
             container.clipBounds = null
         }
@@ -489,6 +500,8 @@ class OverlayController(
                 builder.buildLiveCanvas(
                     state = lastState,
                     cluster = cluster,
+                    activeTurnHash = lastAnchor?.activeTurnHash,
+                    streamingBaselineCallId = streamingBaselineCallId,
                     canvasWidthPx = rect.width(),
                     maxCanvasHeightPx = rect.height(),
                     expandedCallId = expandedCallId,

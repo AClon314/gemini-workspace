@@ -185,6 +185,8 @@ class OverlayViewBuilder(private val context: Context) {
     fun buildLiveCanvas(
         state: StreamUiState,
         cluster: ClusterView,
+        activeTurnHash: String?,
+        streamingBaselineCallId: Long,
         canvasWidthPx: Int,
         maxCanvasHeightPx: Int,
         expandedCallId: Long?,
@@ -196,23 +198,24 @@ class OverlayViewBuilder(private val context: Context) {
         onMinimize: () -> Unit,
     ): LinearLayout {
         val p = OverlayPalette.forContext(context)
+        // Strictly scope live execution canvas to THIS single turn only (never mix earlier turns)
+        val visibleCalls = state.calls.filter { call ->
+            (activeTurnHash != null && call.binding?.turnHash == activeTurnHash) ||
+                call.id > streamingBaselineCallId ||
+                call.status == CallStatus.RUNNING
+        }.take(6)
+
+        val turnRunningCount = visibleCalls.count { it.status == CallStatus.RUNNING }
         val dotColor = when {
-            cluster.runningCallCount > 0 -> p.accent
+            turnRunningCount > 0 -> p.accent
             state.connectionState == ConnectionState.CONNECTED -> p.ok
             else -> p.warn
         }
 
-        val visibleCalls = if (cluster.focusedSessionId != null) {
-            state.calls.filter { it.mcpSessionId == cluster.focusedSessionId }
-        } else {
-            state.calls
-        }.take(6)
-
         val headerTitle = when {
-            cluster.runningCallCount > 0 && cluster.lanes.size > 1 ->
-                "Pi Agent · ${cluster.lanes.size} lanes · ${cluster.runningCallCount} running"
-            cluster.runningCallCount > 0 -> "Pi Agent · Executing"
-            else -> "Pi Agent · Live"
+            turnRunningCount > 0 -> "Pi Agent · Executing ($turnRunningCount)"
+            visibleCalls.isNotEmpty() -> "Pi Agent · This Turn (${visibleCalls.size})"
+            else -> "Pi Agent · Thinking"
         }
 
         val maxScrollBody = (maxCanvasHeightPx - dp(56)).coerceAtLeast(dp(84))

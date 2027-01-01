@@ -30,6 +30,8 @@ data class ViewportAnchor(
     val anchorRect: Rect?,
     /** Open slot inside the action bar between `...` and `TTS`. */
     val actionBarSlotRect: Rect? = null,
+    /** Open slot inside Gemini's top toolbar between the model title and action icons. */
+    val topBarSlotRect: Rect? = null,
     /** Empty whitespace canvas below the active streaming/thinking turn down to the composer. */
     val liveCanvasRect: Rect? = null,
     /** Bounds of the left navigation drawer when open. */
@@ -68,6 +70,7 @@ class GeminiNodeTracker {
     private var activeThreadKey: String? = null
     private var cachedTurnHash: String? = null
     private var cachedPromptPreview: String? = null
+    private var cachedTopBarSlot: Rect? = null
 
     fun setActiveThreadTitle(title: String?) {
         val cleaned = title?.trim()?.takeIf { it.isNotEmpty() } ?: return
@@ -141,6 +144,7 @@ class GeminiNodeTracker {
                         safeViewportRect = safeVp,
                         anchorRect = aRect,
                         actionBarSlotRect = slot,
+                        topBarSlotRect = cachedTopBarSlot,
                         liveCanvasRect = canvas,
                         activeThreadKey = activeThreadKey,
                         activeThreadTitle = activeThreadTitle,
@@ -173,6 +177,7 @@ class GeminiNodeTracker {
                 safeViewportRect = null,
                 anchorRect = null,
                 actionBarSlotRect = null,
+                topBarSlotRect = null,
                 liveCanvasRect = null,
                 anchorMode = AnchorMode.VIEWPORT_TOP_DOCK,
                 isStreaming = false,
@@ -213,6 +218,7 @@ class GeminiNodeTracker {
                         safeViewportRect = safeVp,
                         anchorRect = aRect,
                         actionBarSlotRect = slot,
+                        topBarSlotRect = cachedTopBarSlot,
                         liveCanvasRect = canvas,
                         activeThreadKey = activeThreadKey,
                         activeThreadTitle = activeThreadTitle,
@@ -247,6 +253,7 @@ class GeminiNodeTracker {
                 safeViewportRect = null,
                 anchorRect = null,
                 actionBarSlotRect = null,
+                topBarSlotRect = null,
                 liveCanvasRect = null,
                 drawerRect = null,
                 activeThreadKey = activeThreadKey,
@@ -296,6 +303,8 @@ class GeminiNodeTracker {
 
         val containerRect = Rect().also { (chatList ?: chatFragment ?: drawerNode)!!.getBoundsInScreen(it) }
         val safeVp = computeSafeViewport(containerRect, header, footer, refreshBounds = false)
+        val topBarSlot = computeTopBarSlot(header)
+        cachedTopBarSlot = topBarSlot
 
         val contentTurn = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_CONTENT_MESSAGE), safeVp)
         val agentCard = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_AGENT_PROCESSING), safeVp)
@@ -333,6 +342,7 @@ class GeminiNodeTracker {
                         safeViewportRect = safeVp,
                         anchorRect = aRect,
                         actionBarSlotRect = null,
+                        topBarSlotRect = topBarSlot,
                         liveCanvasRect = canvas,
                         drawerRect = drawerRect,
                         activeThreadKey = activeThreadKey,
@@ -360,6 +370,7 @@ class GeminiNodeTracker {
                     safeViewportRect = safeVp,
                     anchorRect = aRect,
                     actionBarSlotRect = null,
+                    topBarSlotRect = topBarSlot,
                     liveCanvasRect = null,
                     drawerRect = drawerRect,
                     activeThreadKey = activeThreadKey,
@@ -391,6 +402,7 @@ class GeminiNodeTracker {
                 safeViewportRect = safeVp,
                 anchorRect = aRect,
                 actionBarSlotRect = slot,
+                topBarSlotRect = topBarSlot,
                 liveCanvasRect = null,
                 drawerRect = drawerRect,
                 activeThreadKey = activeThreadKey,
@@ -418,6 +430,7 @@ class GeminiNodeTracker {
                 safeViewportRect = safeVp,
                 anchorRect = aRect,
                 actionBarSlotRect = null,
+                topBarSlotRect = topBarSlot,
                 liveCanvasRect = null,
                 drawerRect = drawerRect,
                 activeThreadKey = activeThreadKey,
@@ -445,6 +458,7 @@ class GeminiNodeTracker {
                 safeViewportRect = safeVp,
                 anchorRect = aRect,
                 actionBarSlotRect = null,
+                topBarSlotRect = topBarSlot,
                 liveCanvasRect = null,
                 drawerRect = drawerRect,
                 activeThreadKey = activeThreadKey,
@@ -470,6 +484,7 @@ class GeminiNodeTracker {
             safeViewportRect = safeVp,
             anchorRect = null,
             actionBarSlotRect = null,
+            topBarSlotRect = topBarSlot,
             liveCanvasRect = null,
             drawerRect = drawerRect,
             activeThreadKey = activeThreadKey,
@@ -516,6 +531,50 @@ class GeminiNodeTracker {
         val right = activeTurnRect.right.coerceAtMost(safeVp.right - 24)
         if (right - left < 300) return null
         return Rect(left, top, right, bottom)
+    }
+
+    /**
+     * Dynamically locates the empty horizontal band in Gemini's TopBar between the left title
+     * (e.g. "Gemini Neon" / "Helium 高") and the right icons ("发起新对话" / "更多选项") so the
+     * top-docked pill never overlaps AI answer text or toolbar buttons.
+     */
+    private fun computeTopBarSlot(header: AccessibilityNodeInfo?): Rect? {
+        if (header == null) return null
+        val hRect = Rect().also { header.getBoundsInScreen(it) }
+        if (hRect.isEmpty || hRect.width() < 400 || hRect.height() < 80) return null
+
+        val midX = hRect.centerX()
+        var leftEdge = hRect.left + (hRect.width() * 0.42f).toInt()
+        var rightEdge = hRect.right - 140
+        var btnTop = hRect.bottom - 117
+        var btnBottom = hRect.bottom - 46
+
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(header)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 60) {
+            val n = queue.removeFirst()
+            visited += 1
+            val hasLabel = !n.text.isNullOrBlank() || !n.contentDescription.isNullOrBlank()
+            if (hasLabel && n.isVisibleToUser) {
+                val r = Rect().also { n.getBoundsInScreen(it) }
+                if (!r.isEmpty && r.width() < hRect.width() * 0.6f && r.height() in 24..140) {
+                    btnTop = r.top
+                    btnBottom = r.bottom
+                    if (r.centerX() < midX) {
+                        leftEdge = maxOf(leftEdge, r.right + 16)
+                    } else {
+                        rightEdge = minOf(rightEdge, r.left - 16)
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) {
+                n.getChild(i)?.let { queue.addLast(it) }
+            }
+        }
+
+        if (rightEdge - leftEdge < 120) return null
+        return Rect(leftEdge, btnTop, rightEdge, btnBottom)
     }
 
     private fun computeActionBarSlot(
