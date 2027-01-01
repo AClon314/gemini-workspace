@@ -1,6 +1,7 @@
 import { gzipSync } from "node:zlib";
 import express, { type Request, type Response, type Router } from "express";
-import type { ActivityEvent, ActivityStore } from "./activity-store.js";
+import { estimateTokens, type ActivityEvent, type ActivityStore } from "./activity-store.js";
+import type { GeminiSpaceConfig } from "./config-schema.js";
 import { DeviceAuthManager } from "./device-auth.js";
 
 export const SPACE_WEB_PATH = "/web";
@@ -18,6 +19,11 @@ export interface McpInspectPayload {
   }>;
 }
 
+export interface WebConfigManager {
+  get: () => { path: string; raw: string; config: GeminiSpaceConfig };
+  save: (rawJsonc: string) => { path: string; raw: string; config: GeminiSpaceConfig };
+}
+
 export interface ActivityWebOptions {
   authorizedDevicesPath?: string;
   allowedOrigins?: string[];
@@ -26,6 +32,7 @@ export interface ActivityWebOptions {
   activeMcpSessions: () => number;
   emergencyStop?: () => { killedTasks: number; killedExecutions: number };
   mcpInspect?: () => McpInspectPayload;
+  configManager?: WebConfigManager;
 }
 
 export function createActivityWebRouter(options: ActivityWebOptions): Router {
@@ -37,6 +44,7 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     activeMcpSessions,
     emergencyStop,
     mcpInspect,
+    configManager,
   } = options;
   const router = express.Router();
   const deviceAuth = new DeviceAuthManager(authorizedDevicesPath);
@@ -298,9 +306,56 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
       name: payload.name,
       version: payload.version,
       instructions: payload.instructions,
+      instructionsTokens: estimateTokens(payload.instructions),
+      instructionsChars: payload.instructions.length,
       toolCount: payload.tools.length,
       tools: payload.tools,
     });
+  });
+
+  router.options("/api/config", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    res.status(204).end();
+  });
+
+  router.get("/api/config", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    if (!checkApiAuth(req, res)) return;
+    if (!configManager) {
+      res.status(404).json({ error: "Config management not configured" });
+      return;
+    }
+    try {
+      const data = configManager.get();
+      res.json({ ok: true, ...data });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post("/api/config", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    if (!checkApiAuth(req, res)) return;
+    if (!configManager) {
+      res.status(404).json({ error: "Config management not configured" });
+      return;
+    }
+    const body = req.body as { raw?: unknown; config?: unknown } | undefined;
+    const raw = typeof body?.raw === "string"
+      ? body.raw
+      : body?.config && typeof body.config === "object"
+        ? `${JSON.stringify(body.config, null, 2)}\n`
+        : "";
+    if (!raw.trim()) {
+      res.status(400).json({ error: "Provide raw JSONC text or config object." });
+      return;
+    }
+    try {
+      const saved = configManager.save(raw);
+      res.json({ ok: true, ...saved });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   router.get("/api/devices", (req, res) => {
@@ -729,6 +784,16 @@ function renderDashboardHtml(data: {
     .mgmt-meta { font-size: 12px; color: #94a3b8; }
     .prune-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
     .num-in { width: 76px; padding: 6px 8px; border-radius: 6px; border: 1px solid #334155; background: #0b1120; color: #e2e8f0; font-size: 13px; }
+    .cfg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 12px; }
+    .cfg-field { display: flex; flex-direction: column; gap: 4px; }
+    .cfg-field label { font-size: 11.5px; color: #94a3b8; }
+    .cfg-in, .cfg-sel, .cfg-ta { padding: 6px 8px; border-radius: 6px; border: 1px solid #334155; background: #0b1120; color: #e2e8f0; font-size: 12.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .cfg-ta { min-height: 64px; resize: vertical; }
+    .cfg-jsonc { width: 100%; box-sizing: border-box; min-height: 220px; padding: 10px; border-radius: 8px; border: 1px solid #334155; background: #020617; color: #cbd5e1; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+    .cfg-chk { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #cbd5e1; padding-top: 18px; }
+    .cfg-sec { border: 1px solid #1f2937; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; background: #0b1120; }
+    .cfg-sec legend { font-size: 11.5px; font-weight: 700; color: #93c5fd; padding: 0 6px; }
+    .cfg-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
     details.call { margin-bottom: 8px; border: 1px solid #1f2937; border-radius: 10px; background: #111827; overflow: hidden; }
     details.call.err { border-color: #7f1d1d; }
     details.call.run { border-color: #1d4ed8; }
@@ -766,6 +831,119 @@ function renderDashboardHtml(data: {
         <span class="empty">Loading…</span>
       </div>
     </details>
+    <details id="configBox" class="inspect">
+      <summary>
+        <span>Server Config (config.jsonc)</span>
+        <span id="configMeta" style="color:#64748b;font-weight:400;font-size:12px;">Form ↔ JSONC</span>
+      </summary>
+      <div class="inspect-body">
+        <form id="cfgForm" autocomplete="off">
+          <fieldset class="cfg-sec">
+            <legend>MCP Instructions &amp; AGENTS.md</legend>
+            <div class="cfg-grid">
+              <div class="cfg-field">
+                <label for="f_instr_maxTokens">maxTokens (Gemini Web ~600 / 2k chars)</label>
+                <input id="f_instr_maxTokens" class="cfg-in" type="number" min="100" max="32000" />
+              </div>
+              <div class="cfg-field">
+                <label for="f_instr_globalMode">~/.agents/AGENTS.md</label>
+                <select id="f_instr_globalMode" class="cfg-sel">
+                  <option value="inline">inline (内联)</option>
+                  <option value="link">link (MD链接)</option>
+                  <option value="none">none (无)</option>
+                </select>
+              </div>
+              <div class="cfg-field">
+                <label for="f_instr_wsMode">Hierarchical path AGENTS.md</label>
+                <select id="f_instr_wsMode" class="cfg-sel">
+                  <option value="link">link (MD链接)</option>
+                  <option value="inline">inline (内联/均分截断)</option>
+                  <option value="none">none (无)</option>
+                </select>
+              </div>
+            </div>
+            <div class="cfg-field">
+              <label for="f_instr_wsPaths">workspaceAgentsPaths (one path per line; empty = agy.workspace)</label>
+              <textarea id="f_instr_wsPaths" class="cfg-ta" placeholder="/path/to/project"></textarea>
+            </div>
+          </fieldset>
+
+          <fieldset class="cfg-sec">
+            <legend>Server &amp; Storage</legend>
+            <div class="cfg-grid">
+              <div class="cfg-field"><label for="f_srv_host">server.host</label><input id="f_srv_host" class="cfg-in" type="text" /></div>
+              <div class="cfg-field"><label for="f_srv_port">server.port</label><input id="f_srv_port" class="cfg-in" type="number" min="1" max="65535" /></div>
+              <div class="cfg-field"><label for="f_srv_label">server.label</label><input id="f_srv_label" class="cfg-in" type="text" /></div>
+              <div class="cfg-field"><label for="f_srv_publicBaseUrl">server.publicBaseUrl</label><input id="f_srv_publicBaseUrl" class="cfg-in" type="text" /></div>
+              <div class="cfg-field">
+                <label for="f_srv_trustProxy">server.trustProxy</label>
+                <select id="f_srv_trustProxy" class="cfg-sel">
+                  <option value="false">false</option>
+                  <option value="loopback">loopback</option>
+                  <option value="true">true</option>
+                </select>
+              </div>
+              <div class="cfg-field"><label for="f_sto_stateDir">storage.stateDir</label><input id="f_sto_stateDir" class="cfg-in" type="text" /></div>
+            </div>
+          </fieldset>
+
+          <fieldset class="cfg-sec">
+            <legend>AGY Engine, Code Mode &amp; Skills</legend>
+            <div class="cfg-grid">
+              <div class="cfg-field"><label for="f_agy_workspace">agy.workspace</label><input id="f_agy_workspace" class="cfg-in" type="text" /></div>
+              <div class="cfg-field"><label for="f_agy_holdMs">agy.holdMs</label><input id="f_agy_holdMs" class="cfg-in" type="number" min="1000" max="58000" /></div>
+              <div class="cfg-field"><label for="f_agy_callTimeoutMs">agy.callTimeoutMs</label><input id="f_agy_callTimeoutMs" class="cfg-in" type="number" min="5000" max="120000" /></div>
+              <div class="cfg-field"><label for="f_agy_exposedTools">agy.exposedTools (comma-separated)</label><input id="f_agy_exposedTools" class="cfg-in" type="text" /></div>
+              <label class="cfg-chk"><input id="f_codeMode_enabled" type="checkbox" /> codeMode.enabled</label>
+              <label class="cfg-chk"><input id="f_skills_enabled" type="checkbox" /> skills.enabled</label>
+            </div>
+            <div class="cfg-field">
+              <label for="f_skills_paths">skills.paths (one path per line)</label>
+              <textarea id="f_skills_paths" class="cfg-ta"></textarea>
+            </div>
+          </fieldset>
+
+          <fieldset class="cfg-sec">
+            <legend>Activity, OAuth &amp; Logging</legend>
+            <div class="cfg-grid">
+              <label class="cfg-chk"><input id="f_ui_enabled" type="checkbox" /> ui.enabled</label>
+              <label class="cfg-chk"><input id="f_act_enabled" type="checkbox" /> activity.enabled</label>
+              <div class="cfg-field"><label for="f_act_maxCalls">activity.maxCalls</label><input id="f_act_maxCalls" class="cfg-in" type="number" min="0" max="1000000" /></div>
+              <div class="cfg-field"><label for="f_act_storageDays">activity.storageRetentionDays</label><input id="f_act_storageDays" class="cfg-in" type="number" min="0" max="3650" /></div>
+              <div class="cfg-field"><label for="f_act_clientDays">activity.clientWindowDays</label><input id="f_act_clientDays" class="cfg-in" type="number" min="0" max="3650" /></div>
+              <div class="cfg-field"><label for="f_oauth_grace">oauth.refreshTokenGraceSeconds</label><input id="f_oauth_grace" class="cfg-in" type="number" min="0" max="600" /></div>
+              <div class="cfg-field">
+                <label for="f_log_level">logging.level</label>
+                <select id="f_log_level" class="cfg-sel">
+                  <option value="silent">silent</option>
+                  <option value="error">error</option>
+                  <option value="warn">warn</option>
+                  <option value="info">info</option>
+                  <option value="debug">debug</option>
+                </select>
+              </div>
+              <div class="cfg-field">
+                <label for="f_log_format">logging.format</label>
+                <select id="f_log_format" class="cfg-sel">
+                  <option value="json">json</option>
+                  <option value="pretty">pretty</option>
+                </select>
+              </div>
+            </div>
+          </fieldset>
+
+          <div class="lbl">Raw config.jsonc (Underlying Source of Truth — Live Bidirectional Sync)</div>
+          <textarea id="cfgJsonc" class="cfg-jsonc" spellcheck="false"></textarea>
+          <div class="cfg-bar">
+            <span id="cfgStatus" class="mgmt-meta">Not loaded</span>
+            <div style="display:flex;gap:8px;">
+              <button id="cfgReloadBtn" class="btn" type="button">Reload</button>
+              <button id="cfgSaveBtn" class="btn" type="submit" style="border-color:#0284c7;background:#0369a1;">Save config.jsonc</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </details>
     <details id="mgmtBox" class="inspect">
       <summary>
         <span>Devices &amp; Data Maintenance</span>
@@ -793,6 +971,13 @@ function renderDashboardHtml(data: {
     const inspectBox = document.getElementById("inspectBox");
     const inspectBody = document.getElementById("inspectBody");
     const inspectMeta = document.getElementById("inspectMeta");
+    const configBox = document.getElementById("configBox");
+    const configMeta = document.getElementById("configMeta");
+    const cfgForm = document.getElementById("cfgForm");
+    const cfgJsonc = document.getElementById("cfgJsonc");
+    const cfgStatus = document.getElementById("cfgStatus");
+    const cfgReloadBtn = document.getElementById("cfgReloadBtn");
+    const cfgSaveBtn = document.getElementById("cfgSaveBtn");
     const mgmtBox = document.getElementById("mgmtBox");
     const devicesList = document.getElementById("devicesList");
     const pruneDays = document.getElementById("pruneDays");
@@ -932,14 +1117,13 @@ function renderDashboardHtml(data: {
       }
     });
 
-    inspectBox.addEventListener("toggle", async () => {
-      if (!inspectBox.open || inspectLoaded) return;
+    async function loadInspect() {
       try {
         const r = await fetch("${SPACE_WEB_PATH}/api/mcp/inspect");
         const d = await r.json();
         if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
         inspectLoaded = true;
-        inspectMeta.textContent = d.name + " v" + d.version + " · " + d.toolCount + " tools";
+        inspectMeta.textContent = d.name + " v" + d.version + " · " + d.toolCount + " tools · ~" + d.instructionsTokens + " tok (" + d.instructionsChars + " chars)";
         const toolsHtml = (d.tools || []).map((t) =>
           '<details class="tool-item"><summary>' + escHtml(t.name) + '</summary><div>' +
           '<div class="lbl">Description</div><pre>' + escHtml(t.description || "") + '</pre>' +
@@ -947,10 +1131,244 @@ function renderDashboardHtml(data: {
           '</div></details>'
         ).join("");
         inspectBody.innerHTML =
-          '<div class="lbl">Server Instructions</div><pre>' + escHtml(d.instructions || "") + '</pre>' +
+          '<div class="lbl">Server Instructions (~' + d.instructionsTokens + ' tokens · ' + d.instructionsChars + ' chars)</div><pre>' + escHtml(d.instructions || "") + '</pre>' +
           '<div class="lbl">Exposed Tools (' + d.toolCount + ')</div>' + toolsHtml;
       } catch (e) {
         inspectBody.innerHTML = '<span class="empty">Failed to load: ' + escHtml(e && e.message ? e.message : String(e)) + '</span>';
+      }
+    }
+
+    inspectBox.addEventListener("toggle", () => {
+      if (inspectBox.open && !inspectLoaded) loadInspect();
+    });
+
+    // Bidirectional Form <-> config.jsonc sync
+    let currentCfgObj = null;
+    let syncingCfg = false;
+
+    function stripJsonc(text) {
+      let out = "";
+      let inStr = false;
+      let esc = false;
+      let inLine = false;
+      let inBlock = false;
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        const next = text[i + 1];
+        if (inLine) {
+          if (ch === "\\n") { inLine = false; out += ch; }
+          continue;
+        }
+        if (inBlock) {
+          if (ch === "*" && next === "/") { inBlock = false; i++; }
+          continue;
+        }
+        if (inStr) {
+          out += ch;
+          if (esc) { esc = false; }
+          else if (ch === "\\\\") { esc = true; }
+          else if (ch === '"') { inStr = false; }
+          continue;
+        }
+        if (ch === '"') { inStr = true; out += ch; continue; }
+        if (ch === "/" && next === "/") { inLine = true; i++; continue; }
+        if (ch === "/" && next === "*") { inBlock = true; i++; continue; }
+        out += ch;
+      }
+      return out.replace(/,\\s*([}\\]])/g, "$1");
+    }
+
+    function setEl(id, val) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (el.type === "checkbox") el.checked = Boolean(val);
+      else el.value = val == null ? "" : String(val);
+    }
+
+    function getEl(id) {
+      return document.getElementById(id);
+    }
+
+    function populateFormFromConfig(cfg) {
+      if (!cfg || typeof cfg !== "object") return;
+      syncingCfg = true;
+      try {
+        const instr = cfg.instructions || {};
+        setEl("f_instr_maxTokens", instr.maxTokens ?? 600);
+        setEl("f_instr_globalMode", instr.globalAgentsMode ?? "inline");
+        setEl("f_instr_wsMode", instr.workspaceAgentsMode ?? "link");
+        setEl("f_instr_wsPaths", Array.isArray(instr.workspaceAgentsPaths) ? instr.workspaceAgentsPaths.join("\\n") : "");
+
+        const srv = cfg.server || {};
+        setEl("f_srv_host", srv.host ?? "127.0.0.1");
+        setEl("f_srv_port", srv.port ?? 7676);
+        setEl("f_srv_label", srv.label ?? "");
+        setEl("f_srv_publicBaseUrl", srv.publicBaseUrl ?? "");
+        setEl("f_srv_trustProxy", String(srv.trustProxy ?? false));
+        setEl("f_sto_stateDir", (cfg.storage && cfg.storage.stateDir) ?? "");
+
+        const agy = cfg.agy || {};
+        setEl("f_agy_workspace", agy.workspace ?? "~");
+        setEl("f_agy_holdMs", agy.holdMs ?? 45000);
+        setEl("f_agy_callTimeoutMs", agy.callTimeoutMs ?? 50000);
+        setEl("f_agy_exposedTools", Array.isArray(agy.exposedTools) ? agy.exposedTools.join(", ") : "");
+        setEl("f_codeMode_enabled", cfg.codeMode ? cfg.codeMode.enabled : true);
+        setEl("f_skills_enabled", cfg.skills ? cfg.skills.enabled : true);
+        setEl("f_skills_paths", cfg.skills && Array.isArray(cfg.skills.paths) ? cfg.skills.paths.join("\\n") : "");
+
+        setEl("f_ui_enabled", cfg.ui ? cfg.ui.enabled : true);
+        const act = cfg.activity || {};
+        setEl("f_act_enabled", act.enabled ?? true);
+        setEl("f_act_maxCalls", act.maxCalls ?? 5000);
+        setEl("f_act_storageDays", act.storageRetentionDays ?? 30);
+        setEl("f_act_clientDays", act.clientWindowDays ?? 7);
+        setEl("f_oauth_grace", (cfg.oauth && cfg.oauth.refreshTokenGraceSeconds) ?? 300);
+        setEl("f_log_level", (cfg.logging && cfg.logging.level) ?? "info");
+        setEl("f_log_format", (cfg.logging && cfg.logging.format) ?? "json");
+      } finally {
+        syncingCfg = false;
+      }
+    }
+
+    function applyFormToConfigObj() {
+      const base = currentCfgObj ? JSON.parse(JSON.stringify(currentCfgObj)) : { configVersion: 1 };
+      const lines = (id) => getEl(id).value.split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
+      const num = (id, fallback) => {
+        const n = Number.parseInt(getEl(id).value, 10);
+        return Number.isFinite(n) ? n : fallback;
+      };
+
+      base.instructions = Object.assign({}, base.instructions, {
+        maxTokens: num("f_instr_maxTokens", 600),
+        globalAgentsMode: getEl("f_instr_globalMode").value,
+        workspaceAgentsMode: getEl("f_instr_wsMode").value,
+        workspaceAgentsPaths: lines("f_instr_wsPaths"),
+      });
+
+      const tpRaw = getEl("f_srv_trustProxy").value;
+      const trustProxy = tpRaw === "true" ? true : tpRaw === "loopback" ? "loopback" : false;
+      const srvLabel = getEl("f_srv_label").value.trim();
+      const pubUrl = getEl("f_srv_publicBaseUrl").value.trim();
+      base.server = Object.assign({}, base.server, {
+        host: getEl("f_srv_host").value.trim() || "127.0.0.1",
+        port: num("f_srv_port", 7676),
+        publicBaseUrl: pubUrl || null,
+        trustProxy,
+      });
+      if (srvLabel) base.server.label = srvLabel;
+      else delete base.server.label;
+
+      base.storage = Object.assign({}, base.storage, {
+        stateDir: getEl("f_sto_stateDir").value.trim() || "~/.local/share/gemini-space",
+      });
+
+      const tools = getEl("f_agy_exposedTools").value.split(",").map((s) => s.trim()).filter(Boolean);
+      base.agy = Object.assign({}, base.agy, {
+        workspace: getEl("f_agy_workspace").value.trim() || "~",
+        holdMs: num("f_agy_holdMs", 45000),
+        callTimeoutMs: num("f_agy_callTimeoutMs", 50000),
+        exposedTools: tools.length > 0 ? tools : ["read_file", "write_file", "edit_file", "run_command", "manage_task"],
+      });
+
+      base.codeMode = Object.assign({}, base.codeMode, { enabled: getEl("f_codeMode_enabled").checked });
+      base.skills = Object.assign({}, base.skills, {
+        enabled: getEl("f_skills_enabled").checked,
+        paths: lines("f_skills_paths"),
+      });
+      base.ui = Object.assign({}, base.ui, { enabled: getEl("f_ui_enabled").checked });
+      base.activity = Object.assign({}, base.activity, {
+        enabled: getEl("f_act_enabled").checked,
+        maxCalls: num("f_act_maxCalls", 5000),
+        storageRetentionDays: num("f_act_storageDays", 30),
+        clientWindowDays: num("f_act_clientDays", 7),
+      });
+      base.oauth = Object.assign({}, base.oauth, {
+        refreshTokenGraceSeconds: num("f_oauth_grace", 300),
+      });
+      base.logging = Object.assign({}, base.logging, {
+        level: getEl("f_log_level").value,
+        format: getEl("f_log_format").value,
+      });
+
+      currentCfgObj = base;
+      syncingCfg = true;
+      cfgJsonc.value = JSON.stringify(base, null, 2) + "\\n";
+      syncingCfg = false;
+      cfgStatus.textContent = "Form synced → JSONC (unsaved)";
+    }
+
+    async function loadConfig() {
+      cfgStatus.textContent = "Loading…";
+      try {
+        const r = await fetch("${SPACE_WEB_PATH}/api/config");
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+        currentCfgObj = d.config;
+        syncingCfg = true;
+        cfgJsonc.value = d.raw || (JSON.stringify(d.config, null, 2) + "\\n");
+        syncingCfg = false;
+        populateFormFromConfig(d.config);
+        configMeta.textContent = d.path || "config.jsonc";
+        cfgStatus.textContent = "Loaded (" + (d.path || "config.jsonc") + ")";
+      } catch (e) {
+        cfgStatus.textContent = "Load failed: " + (e && e.message ? e.message : String(e));
+      }
+    }
+
+    configBox.addEventListener("toggle", () => {
+      if (configBox.open && !currentCfgObj) loadConfig();
+    });
+    cfgReloadBtn.addEventListener("click", () => loadConfig());
+
+    cfgForm.addEventListener("input", (ev) => {
+      if (syncingCfg || ev.target === cfgJsonc) return;
+      applyFormToConfigObj();
+    });
+    cfgForm.addEventListener("change", (ev) => {
+      if (syncingCfg || ev.target === cfgJsonc) return;
+      applyFormToConfigObj();
+    });
+
+    cfgJsonc.addEventListener("input", () => {
+      if (syncingCfg) return;
+      try {
+        const parsed = JSON.parse(stripJsonc(cfgJsonc.value));
+        currentCfgObj = parsed;
+        populateFormFromConfig(parsed);
+        cfgStatus.textContent = "JSONC parsed → Form synced (unsaved)";
+      } catch (err) {
+        cfgStatus.textContent = "JSONC syntax error: " + (err && err.message ? err.message : String(err));
+      }
+    });
+
+    cfgForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      cfgSaveBtn.disabled = true;
+      cfgSaveBtn.textContent = "Saving…";
+      try {
+        const r = await fetch("${SPACE_WEB_PATH}/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ raw: cfgJsonc.value }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+        currentCfgObj = d.config;
+        syncingCfg = true;
+        cfgJsonc.value = d.raw;
+        syncingCfg = false;
+        populateFormFromConfig(d.config);
+        inspectLoaded = false;
+        if (inspectBox.open) loadInspect();
+        cfgStatus.textContent = "Saved! Instructions refreshed live (restart service for port/host changes).";
+        showToast("Saved config.jsonc & refreshed MCP instructions.", "ok");
+      } catch (e) {
+        const msg = e && e.message ? e.message : String(e);
+        cfgStatus.textContent = "Save failed: " + msg;
+        showToast("Config save failed: " + msg, "err");
+      } finally {
+        cfgSaveBtn.disabled = false;
+        cfgSaveBtn.textContent = "Save config.jsonc";
       }
     });
   })();

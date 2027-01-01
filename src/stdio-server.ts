@@ -72,6 +72,11 @@ export function createStdioMcpServer(options: StdioServerOptions): Server {
   const instructions = buildServerInstructions(config.agy.holdMs, {
     skillsSection: formatSkillsForInstructions(discoveredSkills),
     codeModeEnabled: Boolean(codeMode),
+    hostLabel: config.hostLabel,
+    agents: {
+      ...config.instructions,
+      fallbackWorkspace: config.agy.workspace,
+    },
   });
 
   const server = new Server(

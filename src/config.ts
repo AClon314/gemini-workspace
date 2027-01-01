@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
+import type { AgentsInjectionMode } from "./config-schema.js";
 import type { LoggingConfig } from "./logger.js";
 import type { OAuthConfig } from "./oauth-provider.js";
 import { expandHomePath } from "./path-utils.js";
@@ -32,6 +33,12 @@ export interface ServerConfig {
   publicBaseUrl: string;
   agy: AgyBridgeConfig;
   skills: { enabled: boolean; paths: string[] };
+  instructions: {
+    maxTokens: number;
+    globalAgentsMode: AgentsInjectionMode;
+    workspaceAgentsMode: AgentsInjectionMode;
+    workspaceAgentsPaths: string[];
+  };
   codeMode: { enabled: boolean };
   ui: { enabled: boolean };
   activity: {
@@ -124,6 +131,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     skills: {
       enabled: stored.skills.enabled,
       paths: stored.skills.paths,
+    },
+    instructions: {
+      maxTokens: stored.instructions.maxTokens,
+      globalAgentsMode: stored.instructions.globalAgentsMode,
+      workspaceAgentsMode: stored.instructions.workspaceAgentsMode,
+      workspaceAgentsPaths: stored.instructions.workspaceAgentsPaths,
     },
     codeMode: {
       enabled: env.GEMINI_SPACE_CODE_MODE === "0"

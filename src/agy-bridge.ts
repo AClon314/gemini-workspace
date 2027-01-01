@@ -24,6 +24,7 @@ import {
   type AgyFunctionDeclaration,
 } from "./agy-tool-schemas.js";
 import type { AgyBridgeConfig } from "./config.js";
+import { buildAgentsSections, type AgentsInstructionsOptions } from "./agents-context.js";
 import { commandPreview, logEvent, type LoggingConfig } from "./logger.js";
 import { cleanGeminiToolSchema } from "./schema-clean.js";
 
@@ -118,25 +119,32 @@ export function detectHostEnvironment(hostLabel?: string): HostEnvironmentInfo {
 
 export function buildServerInstructions(
   holdMs: number,
-  options: { skillsSection?: string; codeModeEnabled?: boolean; hostLabel?: string } = {},
+  options: {
+    skillsSection?: string;
+    codeModeEnabled?: boolean;
+    hostLabel?: string;
+    agents?: AgentsInstructionsOptions;
+  } = {},
 ): string {
   const holdSeconds = Math.round(holdMs / 1000);
   const envInfo = detectHostEnvironment(options.hostLabel);
-  const parts = [
-    `Local host runtime: "${envInfo.hostLabel}" (${envInfo.osName}, shell: ${envInfo.shellName}). Tools execute directly on the user's machine rather than the cloud sandbox; prefer them for local host work and always pass absolute paths.`,
-    `Non-daemon run_command calls wait up to ${holdSeconds}s before returning a background task id; poll with manage_task (Action "status") until completion if needed. Background completion notices are appended to subsequent tool results.`,
-    "Batch tools (require absolute `cwd`): `batch_search`, `quick_outline`, `read_slices`, `apply_edits`, and `run_checks`.",
-    "If this connector disconnects (e.g. after a local service restart) and its tools disappear on a later turn, ask the user to mention the connector's @name (such as `@PC`) in their next message to re-activate it.",
+  const baseLines = [
+    `Host: "${envInfo.hostLabel}" (${envInfo.osName}, ${envInfo.shellName}). Tools execute directly on the user's machine—always prefer them over the cloud sandbox for local files, Git, services, and devices.`,
+    `- Files: pass absolute paths. Use read_file/edit_file/write_file for single files; batch_search/quick_outline/read_slices/apply_edits/run_checks (require absolute cwd) for multi-file ops.`,
+    `- Shell: run_command waits up to ${holdSeconds}s before backgrounding; poll manage_task("status") if needed.`,
+    ...(options.codeModeEnabled ? [`- Code Mode: use execute to run an async JS snippet over tools.* in one round trip.`] : []),
+    `- Reconnect: if this connector disconnects (e.g. after a service restart) and tools disappear on a later turn, ask the user to mention @<connector> (such as @PC) to re-attach it.`,
   ];
 
-  if (options.codeModeEnabled) {
-    parts.push(
-      "Use `execute` (Code Mode) to run an async JS snippet over local `tools.*` calls in one round trip when chaining multiple operations.",
-    );
-  }
+  const parts: string[] = [baseLines.join("\n")];
 
   if (options.skillsSection) {
     parts.push(options.skillsSection);
+  }
+
+  if (options.agents) {
+    const agentsSections = buildAgentsSections(parts.join("\n\n"), options.agents);
+    parts.push(...agentsSections);
   }
 
   return parts.join("\n\n");

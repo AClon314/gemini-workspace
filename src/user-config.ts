@@ -89,6 +89,33 @@ export function writeGeminiSpaceConfig(
   return filePath;
 }
 
+export function readGeminiSpaceConfigRaw(env: NodeJS.ProcessEnv = process.env): {
+  path: string;
+  raw: string;
+  config: GeminiSpaceConfig;
+} {
+  const files = loadGeminiSpaceFiles(env);
+  const raw = files.configExists
+    ? readFileSync(files.configPath, "utf8")
+    : serializeConfig(files.config);
+  return { path: files.configPath, raw, config: files.config };
+}
+
+export function writeGeminiSpaceConfigRaw(
+  rawJsonc: string,
+  env: NodeJS.ProcessEnv = process.env,
+): {
+  path: string;
+  raw: string;
+  config: GeminiSpaceConfig;
+} {
+  const filePath = geminiSpaceConfigPath(env);
+  const config = parseJsoncConfig(rawJsonc, filePath);
+  const normalized = rawJsonc.endsWith("\n") ? rawJsonc : `${rawJsonc}\n`;
+  atomicWrite(filePath, normalized, 0o600);
+  return { path: filePath, raw: normalized, config };
+}
+
 export function setGeminiSpaceConfigValue(
   path: (string | number)[],
   value: WireInput,

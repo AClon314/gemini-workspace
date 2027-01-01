@@ -20,6 +20,7 @@ import { logEvent, requestIp, requestPath } from "./logger.js";
 import { SingleUserOAuthProvider } from "./oauth-provider.js";
 import { shutdownHttpServer } from "./server-shutdown.js";
 import { discoverLocalSkills, formatSkillsForInstructions } from "./skills.js";
+import { readGeminiSpaceConfigRaw, writeGeminiSpaceConfigRaw } from "./user-config.js";
 import { GEMINI_SPACE_VERSION } from "./version.js";
 
 export interface RunningServer {
@@ -103,11 +104,36 @@ export async function createServer(
       )
     : undefined;
 
-  const discoveredSkills = discoverLocalSkills(config.skills);
-  const instructions = buildServerInstructions(config.agy.holdMs, {
-    skillsSection: formatSkillsForInstructions(discoveredSkills),
-    codeModeEnabled: Boolean(codeMode),
+  const computeInstructions = (cfg: {
+    holdMs: number;
+    skills: { enabled: boolean; paths: string[] };
+    instructions: ServerConfig["instructions"];
+    workspace: string;
+    hostLabel: string;
+    codeModeEnabled: boolean;
+  }) => {
+    const skills = discoverLocalSkills(cfg.skills);
+    return {
+      skillsCount: skills.length,
+      instructions: buildServerInstructions(cfg.holdMs, {
+        skillsSection: formatSkillsForInstructions(skills),
+        codeModeEnabled: cfg.codeModeEnabled,
+        hostLabel: cfg.hostLabel,
+        agents: {
+          ...cfg.instructions,
+          fallbackWorkspace: cfg.workspace,
+        },
+      }),
+    };
+  };
+
+  let { skillsCount: discoveredSkillsCount, instructions: currentInstructions } = computeInstructions({
+    holdMs: config.agy.holdMs,
+    skills: config.skills,
+    instructions: config.instructions,
+    workspace: config.agy.workspace,
     hostLabel: config.hostLabel,
+    codeModeEnabled: Boolean(codeMode),
   });
   const cachedAllTools = [
     ...(await bridge.listTools(config.hostLabel)),
@@ -142,9 +168,26 @@ export async function createServer(
         mcpInspect: () => ({
           name: "gemini-space",
           version: GEMINI_SPACE_VERSION,
-          instructions,
+          instructions: currentInstructions,
           tools: cachedAllTools,
         }),
+        configManager: {
+          get: () => readGeminiSpaceConfigRaw(),
+          save: (raw: string) => {
+            const saved = writeGeminiSpaceConfigRaw(raw);
+            const next = computeInstructions({
+              holdMs: saved.config.agy.holdMs,
+              skills: saved.config.skills,
+              instructions: saved.config.instructions,
+              workspace: saved.config.agy.workspace,
+              hostLabel: saved.config.server.label?.trim() || config.hostLabel,
+              codeModeEnabled: saved.config.codeMode.enabled,
+            });
+            discoveredSkillsCount = next.skillsCount;
+            currentInstructions = next.instructions;
+            return saved;
+          },
+        },
       }),
     );
   }
@@ -155,7 +198,7 @@ export async function createServer(
       name: "gemini-space",
       version: GEMINI_SPACE_VERSION,
       activeSessions: bridge.activeSessionCount(),
-      skillsCount: discoveredSkills.length,
+      skillsCount: discoveredSkillsCount,
       codeMode: Boolean(codeMode),
       webUi: config.ui.enabled,
     });
@@ -206,7 +249,7 @@ export async function createServer(
         { name: "gemini-space", version: GEMINI_SPACE_VERSION },
         {
           capabilities: { tools: {} },
-          instructions,
+          instructions: currentInstructions,
         },
       );
 

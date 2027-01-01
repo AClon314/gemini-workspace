@@ -73,7 +73,7 @@ export function formatSkillsForInstructions(skills: readonly DiscoveredSkill[]):
   if (skills.length === 0) return "";
 
   const lines: string[] = [
-    "Available local skills on this Mac (when a task matches a skill, read its SKILL.md with read_file first):",
+    "Local skills on this host (read SKILL.md with read_file before using):",
   ];
   let totalChars = lines[0]!.length;
 

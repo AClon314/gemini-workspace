@@ -10,6 +10,9 @@ export const DEFAULT_AGY_EXPOSED_TOOLS = [
   "manage_task",
 ] as const;
 
+export const AGENTS_INJECTION_MODES = ["none", "link", "inline"] as const;
+export type AgentsInjectionMode = (typeof AGENTS_INJECTION_MODES)[number];
+
 const serverConfigSchema = z.object({
   host: z.string().trim().min(1).default("127.0.0.1"),
   port: z.number().int().min(1).max(65_535).default(7676),
@@ -39,6 +42,13 @@ const agyConfigSchema = z.object({
 const skillsConfigSchema = z.object({
   enabled: z.boolean().default(true),
   paths: z.array(z.string().trim().min(1)).default([]),
+}).strict().prefault({});
+
+const instructionsConfigSchema = z.object({
+  maxTokens: z.number().int().min(100).max(32_000).default(600),
+  globalAgentsMode: z.enum(AGENTS_INJECTION_MODES).default("inline"),
+  workspaceAgentsMode: z.enum(AGENTS_INJECTION_MODES).default("link"),
+  workspaceAgentsPaths: z.array(z.string().trim().min(1)).default([]),
 }).strict().prefault({});
 
 const codeModeConfigSchema = z.object({
@@ -101,6 +111,7 @@ export const geminiSpaceConfigSchema = z.object({
   storage: storageConfigSchema,
   agy: agyConfigSchema,
   skills: skillsConfigSchema,
+  instructions: instructionsConfigSchema,
   codeMode: codeModeConfigSchema,
   ui: uiConfigSchema,
   activity: activityConfigSchema,

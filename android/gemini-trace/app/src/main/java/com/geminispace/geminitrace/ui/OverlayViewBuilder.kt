@@ -1279,7 +1279,7 @@ class OverlayViewBuilder(private val context: Context) {
                     }
                 })
 
-                val durText = if (call.status == CallStatus.RUNNING) "running" else SessionClusterer.formatDuration(call.durationMs)
+                val durText = SessionClusterer.formatDuration(call.durationMs)
                 addView(buildMetricsColumn(
                     durationText = durText,
                     toksPerSec = call.toksPerSec,
