@@ -365,7 +365,6 @@ class TraceDrawerActivity : Activity() {
     }
 
     private fun parseScope(raw: String?): TraceScope = when (raw) {
-        TraceScope.THIS_THREAD.name -> TraceScope.THIS_THREAD
         TraceScope.ALL.name -> TraceScope.ALL
         else -> TraceScope.THIS_TURN
     }

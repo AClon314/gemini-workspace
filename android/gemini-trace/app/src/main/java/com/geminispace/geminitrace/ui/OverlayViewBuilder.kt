@@ -93,7 +93,6 @@ data class OverlayPalette(
 
 enum class TraceScope {
     THIS_TURN,
-    THIS_THREAD,
     ALL,
 }
 
@@ -642,14 +641,9 @@ class OverlayViewBuilder(private val context: Context) {
                 })
             })
 
-            // Scope tabs: This Turn · This Chat · All (omit zero counts to reduce clutter)
+            // Scope tabs: This Turn · All
             val turnCalls = if (activeTurnHash != null) {
                 state.calls.filter { it.binding?.turnHash == activeTurnHash }
-            } else {
-                emptyList()
-            }
-            val threadCalls = if (activeThreadKey != null) {
-                state.calls.filter { it.binding?.threadKey == activeThreadKey }
             } else {
                 emptyList()
             }
@@ -659,14 +653,10 @@ class OverlayViewBuilder(private val context: Context) {
                 setPadding(dp(12), 0, dp(12), dp(8))
 
                 val turnLabel = if (turnCalls.isNotEmpty()) "单次 (${turnCalls.size})" else "单次"
-                val threadLabel = if (threadCalls.isNotEmpty()) "本会话 (${threadCalls.size})" else "本会话"
                 val allLabel = if (state.calls.isNotEmpty()) "全部 (${state.calls.size})" else "全部"
 
                 addView(chipButton(turnLabel, scope == TraceScope.THIS_TURN, p) {
                     onSelectScope(TraceScope.THIS_TURN)
-                })
-                addView(chipButton(threadLabel, scope == TraceScope.THIS_THREAD, p) {
-                    onSelectScope(TraceScope.THIS_THREAD)
                 })
                 addView(chipButton(allLabel, scope == TraceScope.ALL, p) {
                     onSelectScope(TraceScope.ALL)
@@ -697,20 +687,6 @@ class OverlayViewBuilder(private val context: Context) {
                     setTextColor(p.muted)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                     maxLines = 2
-                    ellipsize = TextUtils.TruncateAt.END
-                    background = roundedBg(p.tonal, null, 10)
-                    setPadding(dp(10), dp(6), dp(10), dp(6))
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { setMargins(dp(12), 0, dp(12), dp(8)) }
-                })
-            } else if (scope == TraceScope.THIS_THREAD && !activeThreadTitle.isNullOrBlank()) {
-                addView(TextView(context).apply {
-                    text = "会话: $activeThreadTitle"
-                    setTextColor(p.muted)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                    maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     background = roundedBg(p.tonal, null, 10)
                     setPadding(dp(10), dp(6), dp(10), dp(6))
@@ -762,10 +738,9 @@ class OverlayViewBuilder(private val context: Context) {
                 })
             }
 
-            // Calls list (scoped by Turn / Thread / All)
+            // Calls list (scoped by Turn / All)
             val visibleCalls = when (scope) {
                 TraceScope.THIS_TURN -> turnCalls
-                TraceScope.THIS_THREAD -> threadCalls
                 TraceScope.ALL -> if (showAllSessions || cluster.focusedSessionId == null) {
                     state.calls
                 } else {
@@ -781,7 +756,6 @@ class OverlayViewBuilder(private val context: Context) {
             if (visibleCalls.isEmpty()) {
                 val emptyMsg = when (scope) {
                     TraceScope.THIS_TURN -> "本轮暂无工具调用"
-                    TraceScope.THIS_THREAD -> "当前会话暂无工具调用"
                     TraceScope.ALL -> if (state.connectionState == ConnectionState.CONNECTED) {
                         "暂无工具调用"
                     } else {
@@ -795,32 +769,6 @@ class OverlayViewBuilder(private val context: Context) {
                     gravity = Gravity.CENTER
                     setPadding(dp(12), dp(18), dp(12), dp(18))
                 })
-            } else if (scope == TraceScope.THIS_THREAD) {
-                // Group calls by Q&A turn inside the thread view!
-                val grouped = LinkedHashMap<String, MutableList<ActivityCallRecord>>()
-                for (c in visibleCalls.take(60)) {
-                    val key = c.binding?.turnHash ?: "unknown"
-                    grouped.getOrPut(key) { mutableListOf() }.add(c)
-                }
-                for ((_, groupCalls) in grouped) {
-                    val promptLabel = groupCalls.firstOrNull()?.binding?.promptPreview
-                        ?.takeIf { it.isNotBlank() } ?: "单轮问答"
-                    listContainer.addView(TextView(context).apply {
-                        text = "▸ $promptLabel (${groupCalls.size})"
-                        setTextColor(p.accent)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                        setPadding(dp(4), dp(8), dp(4), dp(4))
-                    })
-                    for ((idx, call) in groupCalls.withIndex()) {
-                        val seqNum = groupCalls.size - idx
-                        listContainer.addView(
-                            buildCallCard(call, expandedCallId == call.id, p, seqNum = seqNum) { onToggleCall(call.id) },
-                        )
-                    }
-                }
             } else {
                 val shown = visibleCalls.take(30)
                 for ((idx, call) in shown.withIndex()) {

@@ -788,8 +788,7 @@ class OverlayController(
                 totalCallCount = lastState.calls.size,
                 maxWidthPx = activeDrawerBarRect!!.width(),
                 onOpenThreadTraces = {
-                    val scope = if (threadCount > 0) TraceScope.THIS_THREAD else TraceScope.ALL
-                    openTraceDrawer(scope)
+                    openTraceDrawer(TraceScope.ALL)
                 },
             )
         } else {
@@ -825,10 +824,10 @@ class OverlayController(
                 hasActiveScope = hasActiveScope,
                 turnToksPerSec = currentTurnToksPerSec(),
                 onToggleExpand = {
-                    val scope = when {
-                        turnCalls.isNotEmpty() || lastAnchor?.isStreaming == true -> TraceScope.THIS_TURN
-                        threadKey != null -> TraceScope.THIS_THREAD
-                        else -> TraceScope.ALL
+                    val scope = if (turnCalls.isNotEmpty() || lastAnchor?.isStreaming == true) {
+                        TraceScope.THIS_TURN
+                    } else {
+                        TraceScope.ALL
                     }
                     openTraceDrawer(scope)
                 },
