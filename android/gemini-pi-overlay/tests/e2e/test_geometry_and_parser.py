@@ -156,23 +156,24 @@ def _format_pill_label(
     has_active_scope: bool,
     global_calls: int,
 ) -> str:
+    del compact
     if conn == "UNAUTHORIZED":
-        return "鉴权" if compact else "Pi · 待鉴权"
+        return "鉴权"
     if conn == "ERROR":
-        return "离线" if compact else "Pi · 离线"
+        return "离线"
     if conn in {"CONNECTING", "RECONNECTING"}:
-        return "连接…" if compact else "Pi · 连接中…"
+        return "连接…"
     if running > 0:
-        return f"⚡{running}" if compact else f"执行中 · {running} 条"
+        return f"⚡{running}"
     if turn_calls > 0:
-        return f"{turn_calls} 条" if compact else f"本轮 · {turn_calls} 条"
+        return f"{turn_calls} 条"
     if thread_calls > 0:
-        return f"{thread_calls} 条" if compact else f"本会话 · {thread_calls} 条"
+        return f"{thread_calls} 条"
     if has_active_scope:
-        return "Pi" if compact else "Pi · 就绪"
+        return "Pi"
     if global_calls > 0:
-        return f"{global_calls} 条" if compact else f"Pi · {global_calls} 条"
-    return "Pi" if compact else "Pi · 就绪"
+        return f"{global_calls} 条"
+    return "Pi"
 
 
 def test_unified_pill_copy_never_leaks_global_sessions_in_new_chat() -> None:
@@ -185,7 +186,7 @@ def test_unified_pill_copy_never_leaks_global_sessions_in_new_chat() -> None:
         has_active_scope=True,
         global_calls=42,
     )
-    assert label == "Pi · 就绪"
+    assert label == "Pi"
     assert "session" not in label.lower()
     assert "42" not in label
 

@@ -134,24 +134,18 @@ class OverlayViewBuilder(private val context: Context) {
             else -> p.err
         }
 
-        val compact = maxWidthPx != null && maxWidthPx < dp(120)
+        val compact = true
         val running = if (hasActiveScope) scopedRunningCount else cluster.runningCallCount
         val label = when {
-            state.connectionState == ConnectionState.UNAUTHORIZED -> if (compact) "鉴权" else "Pi · 待鉴权"
-            state.connectionState == ConnectionState.ERROR -> if (compact) "离线" else "Pi · 离线"
-            state.connectionState == ConnectionState.RECONNECTING || state.connectionState == ConnectionState.CONNECTING ->
-                if (compact) "连接…" else "Pi · 连接中…"
-            running > 0 ->
-                if (compact) "⚡$running" else "执行中 · $running 条"
-            turnCallCount > 0 ->
-                if (compact) "$turnCallCount 条" else "本轮 · $turnCallCount 条"
-            threadCallCount > 0 ->
-                if (compact) "$threadCallCount 条" else "本会话 · $threadCallCount 条"
-            hasActiveScope ->
-                if (compact) "Pi" else "Pi · 就绪"
-            state.calls.isNotEmpty() ->
-                if (compact) "${state.calls.size} 条" else "Pi · ${state.calls.size} 条"
-            else -> if (compact) "Pi" else "Pi · 就绪"
+            state.connectionState == ConnectionState.UNAUTHORIZED -> "鉴权"
+            state.connectionState == ConnectionState.ERROR -> "离线"
+            state.connectionState == ConnectionState.RECONNECTING || state.connectionState == ConnectionState.CONNECTING -> "连接…"
+            running > 0 -> "⚡$running"
+            turnCallCount > 0 -> "$turnCallCount 条"
+            threadCallCount > 0 -> "$threadCallCount 条"
+            hasActiveScope -> "Pi"
+            state.calls.isNotEmpty() -> "${state.calls.size} 条"
+            else -> "Pi"
         }
 
         val textMaxWidth = if (maxWidthPx != null) {

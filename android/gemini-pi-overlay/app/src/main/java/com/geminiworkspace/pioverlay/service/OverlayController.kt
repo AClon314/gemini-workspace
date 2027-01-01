@@ -118,6 +118,27 @@ class OverlayController(
         userDragged = false
     }
 
+    fun onOrientationChanged() {
+        userDragged = false
+        lastAnchor = null
+        activeCanvasRect = null
+        activeDrawerBarRect = null
+        showingLiveCanvas = false
+        showingDrawerBar = false
+        lastPillMaxWidthPx = null
+        rootContainer?.let { container ->
+            container.clipBounds = null
+            container.visibility = View.INVISIBLE
+        }
+        layoutParams?.let { lp ->
+            lp.x = -1
+            lp.y = -1
+        }
+        if (attached) {
+            rebuildContent()
+        }
+    }
+
     fun setVisible(shouldShow: Boolean) {
         if (shouldShow == attached) return
         if (shouldShow) {

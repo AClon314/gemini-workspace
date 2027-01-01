@@ -1,6 +1,9 @@
 package com.geminiworkspace.pioverlay.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import com.geminiworkspace.pioverlay.data.ActivityStreamClient
@@ -33,6 +36,29 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
     private val nodeTracker = GeminiNodeTracker()
 
     private var overlayManuallyDisabled = false
+    private var notificationShadeOpen = false
+    private var lastOrientation = Configuration.ORIENTATION_UNDEFINED
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val rotationRefreshRunnable = Runnable {
+        if (!::configStore.isInitialized || notificationShadeOpen || overlayManuallyDisabled) return@Runnable
+        val cfg = configStore.load()
+        val root = rootInActiveWindow
+        val pkg = root?.packageName?.toString() ?: _foregroundPackage.value
+        if (pkg == "com.android.systemui") {
+            overlayController.setVisible(false)
+            return@Runnable
+        }
+        if (isCandidateGeminiPackage(pkg)) {
+            nodeTracker.clearCache()
+            val anchor = nodeTracker.refreshFromRoot(root, pkg ?: GOOGLE_APP_PACKAGE, forceScan = true)
+            _lastNodeDebug.value = anchor.debugInfo
+            val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen || cfg.includeGoogleApp
+            overlayController.setVisible(shouldShow)
+            if (shouldShow) {
+                overlayController.updateViewportAnchor(anchor)
+            }
+        }
+    }
     private var lastAnchor: ViewportAnchor? = null
     private var streamingBaselineMaxCallId: Long = 0L
     private var wasStreaming: Boolean = false
@@ -91,8 +117,29 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || !::configStore.isInitialized) return
         val pkg = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
-        if (pkg == packageName || pkg == "com.android.systemui" || pkg.contains("inputmethod")) {
+        if (pkg == packageName || pkg.contains("inputmethod")) {
             return
+        }
+        if (pkg == "com.android.systemui") {
+            val activePkg = rootInActiveWindow?.packageName?.toString()
+            val cls = event.className?.toString().orEmpty()
+            val isShade = activePkg == "com.android.systemui" ||
+                cls.contains("NotificationShade", ignoreCase = true) ||
+                cls.contains("StatusBar", ignoreCase = true) ||
+                cls.contains("QuickSettings", ignoreCase = true)
+            if (isShade) {
+                notificationShadeOpen = true
+                overlayController.setVisible(false)
+            }
+            return
+        }
+        if (notificationShadeOpen) {
+            val activePkg = rootInActiveWindow?.packageName?.toString()
+            if (activePkg == "com.android.systemui") {
+                overlayController.setVisible(false)
+                return
+            }
+            notificationShadeOpen = false
         }
 
         val cfg = configStore.load()
@@ -210,7 +257,21 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         // No-op
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!::configStore.isInitialized) return
+        if (newConfig.orientation != lastOrientation) {
+            lastOrientation = newConfig.orientation
+            nodeTracker.clearCache()
+            overlayController.onOrientationChanged()
+            mainHandler.removeCallbacks(rotationRefreshRunnable)
+            mainHandler.postDelayed(rotationRefreshRunnable, 280L)
+            mainHandler.postDelayed(rotationRefreshRunnable, 650L)
+        }
+    }
+
     override fun onDestroy() {
+        mainHandler.removeCallbacks(rotationRefreshRunnable)
         if (instance === this) instance = null
         _isServiceConnected.value = false
         nodeTracker.clearCache()
