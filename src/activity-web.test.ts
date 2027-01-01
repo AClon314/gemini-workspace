@@ -119,6 +119,38 @@ test("ActivityStore computes server-side tok/s for >=30 token calls and filters 
   }
 });
 
+test("ActivityStore reconciles orphaned running calls on startup", () => {
+  const dir = createTempDir();
+  const store1 = new ActivityStore(dir, 100, 50);
+  let orphanId = 0;
+  try {
+    const started = store1.startCall({
+      mcpSessionId: "sess-restart",
+      tool: "run_command",
+      args: { CommandLine: "systemctl --user restart gemini-workspace.service" },
+    });
+    orphanId = started.id;
+    assert.equal(started.status, "running");
+  } finally {
+    store1.close();
+  }
+
+  const store2 = new ActivityStore(dir, 100, 50);
+  try {
+    const calls = store2.listCalls({ mcpSessionId: "sess-restart", includeAll: true });
+    const recovered = calls.find((c) => c.id === orphanId);
+    assert.ok(recovered);
+    assert.equal(recovered.status, "error");
+    assert.equal(recovered.isError, true);
+    assert.equal(recovered.outputPreview, "(interrupted by server restart)");
+    const sessions = store2.listSessions({ includeAll: true });
+    assert.equal(sessions[0]?.runningCount, 0);
+  } finally {
+    store2.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("Activity web API enforces read-only token separation, rejects query tokens, checks Origin allowlist, and streams SSE", async () => {
   const dir = createTempDir();
   const store = new ActivityStore(dir, 100, 50);

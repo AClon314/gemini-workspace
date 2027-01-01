@@ -226,6 +226,18 @@ export class ActivityStore {
        limit 50`,
     );
 
+    // Reconcile orphaned "running" calls left behind by a prior server crash or self-restart
+    this.database.sqlite
+      .prepare(
+        `update mcp_activity_calls
+         set status = 'error',
+             is_error = 1,
+             output_preview = case when output_preview = '' then '(interrupted by server restart)' else output_preview end,
+             updated_at = ?
+         where status = 'running'`,
+      )
+      .run(new Date().toISOString());
+
     if (this.storageRetentionDays > 0) {
       this.pruneExpired();
     }
