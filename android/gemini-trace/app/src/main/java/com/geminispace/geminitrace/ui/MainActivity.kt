@@ -36,11 +36,13 @@ import com.geminispace.geminitrace.data.I18n
 import com.geminispace.geminitrace.data.GeminiTraceConfig
 import com.geminispace.geminitrace.service.GeminiFocusAccessibilityService
 import com.geminispace.geminitrace.shizuku.ShizukuHelper
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -70,6 +72,7 @@ class MainActivity : Activity() {
 
     private var selectedLanguage: String = "auto"
     private var advancedMode: Boolean = false
+    private var pendingShizukuPermission: CompletableDeferred<Boolean>? = null
     private val logLines = mutableListOf<String>()
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
@@ -81,8 +84,11 @@ class MainActivity : Activity() {
     }
     private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == ShizukuHelper.REQUEST_CODE) {
+            val granted = grantResult == PackageManager.PERMISSION_GRANTED
+            pendingShizukuPermission?.complete(granted)
+            pendingShizukuPermission = null
             runOnUiThread {
-                val msg = if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                val msg = if (granted) {
                     I18n.t("android.shizuku.granted")
                 } else {
                     I18n.t("android.shizuku.denied")
@@ -594,6 +600,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        pendingShizukuPermission?.cancel()
+        pendingShizukuPermission = null
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
         Shizuku.removeRequestPermissionResultListener(permissionResultListener)
@@ -636,7 +644,37 @@ class MainActivity : Activity() {
                 if (a11yReady) {
                     appendLog(I18n.t("android.a11y.active"))
                 } else {
-                    val shizuku = ShizukuHelper.currentStatus()
+                    var shizuku = ShizukuHelper.currentStatus()
+                    if (shizuku.binderAlive && !shizuku.preV11 && !shizuku.permissionGranted) {
+                        appendLog(I18n.t("android.shizuku.request"))
+                        val deferred = CompletableDeferred<Boolean>()
+                        pendingShizukuPermission?.cancel()
+                        pendingShizukuPermission = deferred
+                        val requested = runCatching {
+                            Shizuku.requestPermission(ShizukuHelper.REQUEST_CODE)
+                            true
+                        }.getOrDefault(false)
+                        if (requested) {
+                            val granted = withTimeoutOrNull(60_000L) { deferred.await() } ?: false
+                            if (pendingShizukuPermission === deferred) {
+                                pendingShizukuPermission = null
+                            }
+                            if (!granted) {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    I18n.t("android.shizuku.denied"),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                return@launch
+                            }
+                            shizuku = ShizukuHelper.currentStatus()
+                        } else {
+                            if (pendingShizukuPermission === deferred) {
+                                pendingShizukuPermission = null
+                            }
+                        }
+                    }
+
                     if (shizuku.binderAlive && shizuku.permissionGranted) {
                         appendLog(I18n.t("android.shizuku.enabling"))
                         val res = ShizukuHelper.enableAccessibilityViaShizuku(this@MainActivity)
