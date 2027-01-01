@@ -56,6 +56,12 @@ importers:
         specifier: ^0.21.4
         version: 0.21.5(esbuild@0.28.1)(rolldown@1.6.0)(typescript@6.0.3)(vite@8.4.6(@types/node@25.9.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.3))
 
+  packages/i18n:
+    devDependencies:
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+
   packages/pi-mode-core: {}
 
   userscripts/gemini-pi-mode:
