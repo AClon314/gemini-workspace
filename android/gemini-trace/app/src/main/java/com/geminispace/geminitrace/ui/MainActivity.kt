@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
@@ -27,6 +28,7 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import com.geminispace.geminitrace.BuildConfig
 import com.geminispace.geminitrace.data.ActivityStreamClient
 import com.geminispace.geminitrace.data.ConfigStore
 import com.geminispace.geminitrace.data.DeviceKeyAuth
@@ -513,6 +515,52 @@ class MainActivity : Activity() {
         })
 
         root.addView(advancedContainer)
+
+        // ============================================================
+        // 3. About & Open Source Acknowledgements
+        // ============================================================
+        val aboutCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = helper.roundedBg(p.tonal, p.border, 14)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(20)
+                bottomMargin = dp(8)
+            }
+        }
+        aboutCard.addView(TextView(this).apply {
+            text = "关于 Gemini Trace v${BuildConfig.VERSION_NAME} (MIT)"
+            setTextColor(p.text)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        })
+        aboutCard.addView(TextView(this).apply {
+            text = "项目主页：https://github.com/AClon314/gemini-workspace ↗"
+            setTextColor(p.accent)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, dp(6), 0, dp(6))
+            setOnClickListener {
+                runCatching {
+                    startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://github.com/AClon314/gemini-workspace"),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
+            }
+        })
+        aboutCard.addView(TextView(this).apply {
+            text = "开源引用鸣谢：Shizuku API (RikkaApps, Apache-2.0) · Kotlin Coroutines (JetBrains, Apache-2.0) · AndroidX Core KTX (Google, Apache-2.0) · devspace & agy-fast (MIT)"
+            setTextColor(p.muted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f)
+            setLineSpacing(dp(2).toFloat(), 1f)
+        })
+        root.addView(aboutCard)
+
         setContentView(ScrollView(this).apply {
             setBackgroundColor(p.surface)
             isFillViewport = true

@@ -44,6 +44,7 @@ gitleaks detect --source . --no-git --redact
 - **Runtime state isolation**: All runtime configs, SQLite DBs, OAuth tokens, and authorized device keys live in `~/.gemini-space/` (`0600` for key/auth files). Never commit `.env`, secrets, host-specific IPs, or device serials.
 - **Restarting the service from an active MCP session**: Schedule restarts asynchronously (e.g., `systemd-run --user --on-active=1s -- systemctl --user restart gemini-space.service`) so the current tool response returns cleanly before the process exits.
 - **Git hygiene**: Run `gitleaks` and tests before committing; keep commits scoped and atomic.
+- **Versioning (synced server + APK)**: Keep `package.json` `version` and Android `versionName` in sync (starting at `1.1.0`, `versionCode` = `major*100 + minor*10 + patch`, e.g. `110` for `1.1.0`). Use patch bumps (`1.1.1`, `1.1.2`, …) for non-breaking fixes/enhancements and minor bumps (`1.2.0`) for breaking changes.
 
 ## User Documentation
 
