@@ -8,7 +8,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
@@ -39,7 +38,6 @@ import kotlin.math.abs
  */
 class OverlayController(
     private val context: Context,
-    private val useAccessibilityOverlay: Boolean,
     @Suppress("unused") private val onRequestStop: () -> Unit,
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -153,7 +151,6 @@ class OverlayController(
     fun setVisible(shouldShow: Boolean) {
         if (shouldShow == attached) return
         if (shouldShow) {
-            if (!useAccessibilityOverlay && !Settings.canDrawOverlays(context)) return
             attachOverlay()
         } else {
             detachOverlay()
@@ -393,7 +390,7 @@ class OverlayController(
     private fun scheduleLiveTick() {
         if (liveTickScheduled) return
         liveTickScheduled = true
-        mainHandler.postDelayed(liveTickRunnable, 160L)
+        mainHandler.postDelayed(liveTickRunnable, 500L)
     }
 
     private fun updateWindowPosition(
@@ -414,11 +411,7 @@ class OverlayController(
 
     private fun attachOverlay() {
         if (rootContainer != null) return
-        val windowType = if (useAccessibilityOverlay) {
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-        } else {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        }
+        val windowType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,

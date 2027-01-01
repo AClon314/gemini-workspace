@@ -80,6 +80,16 @@ android {
     }
 }
 
+val syncI18nLocales = tasks.register<Copy>("syncI18nLocales") {
+    from(rootProject.file("../../packages/i18n/locales"))
+    include("*.json")
+    into(layout.projectDirectory.dir("src/main/assets/i18n"))
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(syncI18nLocales)
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)

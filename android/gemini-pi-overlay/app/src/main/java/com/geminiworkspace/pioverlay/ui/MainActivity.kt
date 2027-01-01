@@ -1,6 +1,5 @@
 package com.geminiworkspace.pioverlay.ui
 
-import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -8,8 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
@@ -24,9 +21,9 @@ import android.widget.TextView
 import com.geminiworkspace.pioverlay.data.ActivityStreamClient
 import com.geminiworkspace.pioverlay.data.ConfigStore
 import com.geminiworkspace.pioverlay.data.DeviceKeyAuth
+import com.geminiworkspace.pioverlay.data.I18n
 import com.geminiworkspace.pioverlay.data.PiOverlayConfig
 import com.geminiworkspace.pioverlay.service.GeminiFocusAccessibilityService
-import com.geminiworkspace.pioverlay.service.PiOverlayService
 import com.geminiworkspace.pioverlay.shizuku.ShizukuHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,13 +42,11 @@ class MainActivity : Activity() {
     private lateinit var shizukuEnableA11yBtn: Button
     private lateinit var a11yStatusView: TextView
     private lateinit var nodeProbeView: TextView
-    private lateinit var overlayStatusView: TextView
     private lateinit var serverUrlInput: EditText
-    private lateinit var readTokenInput: EditText
     private lateinit var onlyOverGeminiCheck: CheckBox
     private lateinit var includeGoogleAppCheck: CheckBox
     private lateinit var statusBanner: TextView
-    private lateinit var toggleFallbackBtn: Button
+    private var selectedLanguage: String = "auto"
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         runOnUiThread { refreshStatus() }
@@ -63,9 +58,9 @@ class MainActivity : Activity() {
         if (requestCode == ShizukuHelper.REQUEST_CODE) {
             runOnUiThread {
                 statusBanner.text = if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                    "Shizuku permission granted! Tap \"Auto-Enable Accessibility via Shizuku\"."
+                    I18n.t("android.shizuku.granted")
                 } else {
-                    "Shizuku permission denied."
+                    I18n.t("android.shizuku.denied")
                 }
                 refreshStatus()
             }
@@ -77,9 +72,11 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configStore = ConfigStore(this)
+        val cfg = configStore.load()
+        selectedLanguage = cfg.language
+        I18n.init(this, selectedLanguage)
         tester = ActivityStreamClient(uiScope)
 
-        val cfg = configStore.load()
         val p = OverlayPalette.forContext(this)
         val helper = OverlayViewBuilder(this)
 
@@ -89,13 +86,13 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "Gemini Trace"
+            text = I18n.t("app.name")
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             setTextColor(p.text)
         })
 
         root.addView(TextView(this).apply {
-            text = "No-root, no-repack TYPE_ACCESSIBILITY_OVERLAY with Shizuku API, scroll anchor tracking & viewport clipping over Gemini APK."
+            text = I18n.t("app.tagline")
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTextColor(p.muted)
             setPadding(0, dp(4), 0, dp(14))
@@ -112,7 +109,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
         }
         shizukuAuthBtn = Button(this).apply {
-            text = "Request Shizuku"
+            text = I18n.t("android.shizuku.request")
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(8)
             }
@@ -122,21 +119,21 @@ class MainActivity : Activity() {
             }
         }
         shizukuEnableA11yBtn = Button(this).apply {
-            text = "Auto-Enable A11y"
+            text = I18n.t("android.shizuku.auto_enable")
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
-                statusBanner.text = "Enabling Accessibility via Shizuku…"
+                statusBanner.text = I18n.t("android.shizuku.enabling")
                 uiScope.launch {
                     val res = ShizukuHelper.enableAccessibilityViaShizuku(this@MainActivity)
                     statusBanner.text = res.fold(
                         onSuccess = { out ->
                             if (out.startsWith("OK")) {
-                                "Shizuku enabled Accessibility! Open Gemini APK now."
+                                I18n.t("android.shizuku.enabled")
                             } else {
-                                "Shizuku result: $out"
+                                I18n.t("android.shizuku.result", "output" to out)
                             }
                         },
-                        onFailure = { err -> "Shizuku failed: ${err.message}" },
+                        onFailure = { err -> I18n.t("android.shizuku.failed", "error" to (err.message ?: "")) },
                     )
                     refreshStatus()
                 }
@@ -154,7 +151,7 @@ class MainActivity : Activity() {
         root.addView(a11yStatusView)
 
         root.addView(Button(this).apply {
-            text = "Open Accessibility Settings (Manual)"
+            text = I18n.t("android.a11y.open_settings")
             setOnClickListener {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
@@ -179,7 +176,7 @@ class MainActivity : Activity() {
 
         // Server config
         root.addView(TextView(this).apply {
-            text = "Server URL"
+            text = I18n.t("auth.server.url_label")
             setTextColor(p.muted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(0, dp(6), 0, dp(4))
@@ -196,60 +193,75 @@ class MainActivity : Activity() {
         // SSH-style Device Public Key Auth section
         val deviceIdentity = runCatching { DeviceKeyAuth.getOrCreateIdentity() }.getOrNull()
         root.addView(TextView(this).apply {
-            text = "设备公钥认证 (推荐 · 类似 SSH)"
+            text = I18n.t("auth.device.section_title")
             setTextColor(p.text)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, dp(10), 0, dp(4))
         })
 
-        val keyInfoView = TextView(this).apply {
+        root.addView(TextView(this).apply {
             text = if (deviceIdentity != null) {
-                "Key ID: ${deviceIdentity.keyId} (ECDSA P-256 · AndroidKeyStore)\n留空下方 Token 即自动使用本机公钥免密连接"
+                I18n.t("auth.device.key_info", "keyId" to deviceIdentity.keyId)
             } else {
-                "Keystore 初始化失败，请回退使用下方 Token"
+                I18n.t("auth.device.keystore_error")
             }
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.MONOSPACE
             setTextColor(p.muted)
             background = helper.roundedBg(p.codeBg, p.border, 10)
             setPadding(dp(10), dp(8), dp(10), dp(8))
-        }
-        root.addView(keyInfoView)
+        })
 
         root.addView(Button(this).apply {
-            text = "复制设备公钥 (PEM)"
+            text = I18n.t("common.action.copy_public_key")
             isEnabled = deviceIdentity != null
             setOnClickListener {
                 val id = deviceIdentity ?: return@setOnClickListener
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("Gemini Trace Public Key", id.publicKeyPem))
-                statusBanner.text = "已复制公钥 (Key ID: ${id.keyId})，添加到 ~/.gemini-workspace/authorized_devices.json 即可"
+                statusBanner.text = I18n.t("auth.device.copied", "keyId" to id.keyId)
             }
         })
 
+        // Language selector row
         root.addView(TextView(this).apply {
-            text = "Read-Only Activity Token (可选 · 仅用于旧版兼容)"
+            text = I18n.t("common.language.label")
             setTextColor(p.muted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, dp(8), 0, dp(4))
+            setPadding(0, dp(10), 0, dp(4))
         })
-
-        readTokenInput = EditText(this).apply {
-            setText(cfg.readToken)
-            hint = "留空以使用设备公钥认证"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setSingleLine(true)
+        val langRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val langOptions = listOf(
+            "auto" to I18n.t("common.language.auto"),
+            "zh-CN" to I18n.t("common.language.zh_cn"),
+            "en" to I18n.t("common.language.en"),
+        )
+        for ((code, label) in langOptions) {
+            langRow.addView(Button(this).apply {
+                text = if (selectedLanguage == code) "✓ $label" else label
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(4)
+                }
+                setOnClickListener {
+                    if (selectedLanguage == code) return@setOnClickListener
+                    selectedLanguage = code
+                    I18n.setLanguage(code)
+                    configStore.save(readFormConfig())
+                    GeminiFocusAccessibilityService.notifyConfigChanged()
+                    recreate()
+                }
+            })
         }
-        root.addView(readTokenInput)
+        root.addView(langRow)
 
         onlyOverGeminiCheck = CheckBox(this).apply {
-            text = "Show only when Gemini APK is in foreground"
+            text = I18n.t("android.option.only_over_gemini")
             isChecked = cfg.onlyOverGemini
         }
         root.addView(onlyOverGeminiCheck)
 
         includeGoogleAppCheck = CheckBox(this).apply {
-            text = "Also match Google app (com.google.android.googlequicksearchbox)"
+            text = I18n.t("android.option.include_google_app")
             isChecked = cfg.includeGoogleApp
         }
         root.addView(includeGoogleAppCheck)
@@ -265,83 +277,40 @@ class MainActivity : Activity() {
                 topMargin = dp(10)
                 bottomMargin = dp(10)
             }
-            text = "Ready"
+            text = I18n.t("common.status.ready")
         }
         root.addView(statusBanner)
 
         root.addView(Button(this).apply {
-            text = "Save, Apply & Test Connection"
+            text = I18n.t("common.action.save_and_test")
             setOnClickListener {
                 val next = readFormConfig()
                 configStore.save(next)
                 GeminiFocusAccessibilityService.notifyConfigChanged()
-                val authLabel = if (next.readToken.isBlank()) "设备公钥" else "Bearer Token"
-                statusBanner.text = "Testing ${next.normalizedServerUrl} ($authLabel)…"
+                val modeLabel = I18n.t("auth.mode.device_key")
+                statusBanner.text = I18n.t("auth.test.testing", "url" to next.normalizedServerUrl, "mode" to modeLabel)
                 uiScope.launch {
                     val result = tester.testConnection(next)
                     statusBanner.text = result.fold(
                         onSuccess = { snap ->
-                            "已连接 ($authLabel) · ${snap.activeSessions} 个活跃通道 · ${snap.calls.size} 条记录"
+                            I18n.t(
+                                "auth.test.connected",
+                                "mode" to modeLabel,
+                                "sessions" to snap.activeSessions,
+                                "calls" to snap.calls.size,
+                            )
                         },
                         onFailure = { err ->
-                            "Connection failed: ${err.message}"
+                            I18n.t("auth.test.failed", "error" to (err.message ?: ""))
                         },
                     )
                 }
             }
         })
 
-        // Fallback mode: standalone SYSTEM_ALERT_WINDOW without Accessibility
-        overlayStatusView = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(p.muted)
-            setPadding(0, dp(16), 0, dp(6))
-        }
-        root.addView(overlayStatusView)
-
-        val fallbackRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        fallbackRow.addView(Button(this).apply {
-            text = "Grant Overlay"
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
-            }
-            setOnClickListener {
-                startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName"),
-                    ),
-                )
-            }
-        })
-
-        toggleFallbackBtn = Button(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                if (PiOverlayService.isRunning.value) {
-                    PiOverlayService.stop(this@MainActivity)
-                    statusBanner.text = "Fallback overlay stopped."
-                } else {
-                    if (!Settings.canDrawOverlays(this@MainActivity)) {
-                        statusBanner.text = "Grant Overlay permission first for fallback mode."
-                        return@setOnClickListener
-                    }
-                    configStore.save(readFormConfig())
-                    requestNotificationPermissionIfNeeded()
-                    PiOverlayService.start(this@MainActivity)
-                    statusBanner.text = "Fallback always-on overlay started."
-                }
-                refreshStatus()
-            }
-        }
-        fallbackRow.addView(toggleFallbackBtn)
-        root.addView(fallbackRow)
-
         setContentView(ScrollView(this).apply { addView(root) })
 
-        // Register Shizuku listeners AFTER all views are initialized (sticky callback fires immediately!)
+        // Register Shizuku listeners AFTER all views are initialized
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
         Shizuku.addRequestPermissionResultListener(permissionResultListener)
@@ -351,11 +320,8 @@ class MainActivity : Activity() {
         }
         uiScope.launch {
             GeminiFocusAccessibilityService.lastNodeDebug.collect { info ->
-                nodeProbeView.text = "DOM Probe: $info"
+                nodeProbeView.text = I18n.t("android.dom_probe.prefix", "info" to info)
             }
-        }
-        uiScope.launch {
-            PiOverlayService.isRunning.collect { refreshStatus() }
         }
     }
 
@@ -374,43 +340,31 @@ class MainActivity : Activity() {
 
     private fun readFormConfig(): PiOverlayConfig = PiOverlayConfig(
         serverUrl = serverUrlInput.text.toString(),
-        readToken = readTokenInput.text.toString().trim(),
         onlyOverGemini = onlyOverGeminiCheck.isChecked,
         includeGoogleApp = includeGoogleAppCheck.isChecked,
+        language = selectedLanguage,
     )
 
     private fun refreshStatus() {
-        if (!::toggleFallbackBtn.isInitialized) return
+        if (!::shizukuAuthBtn.isInitialized) return
         val shizuku = ShizukuHelper.currentStatus()
         shizukuStatusView.text = when {
-            !shizuku.binderAlive -> "Shizuku: Not running (start Shizuku app first)"
-            shizuku.preV11 -> "Shizuku: Unsupported (< v11)"
+            !shizuku.binderAlive -> I18n.t("android.shizuku.not_running")
+            shizuku.preV11 -> I18n.t("android.shizuku.unsupported")
             shizuku.permissionGranted -> {
                 val mode = if (shizuku.uid == 0) "Root (UID 0)" else "ADB (UID ${shizuku.uid ?: 2000})"
-                "Shizuku: Authorized · $mode"
+                I18n.t("android.shizuku.authorized", "mode" to mode)
             }
-            else -> "Shizuku: Running — tap Request Shizuku to authorize"
+            else -> I18n.t("android.shizuku.running")
         }
         shizukuAuthBtn.isEnabled = shizuku.binderAlive && !shizuku.permissionGranted
         shizukuEnableA11yBtn.isEnabled = shizuku.binderAlive && shizuku.permissionGranted
 
         val a11yOn = GeminiFocusAccessibilityService.isServiceConnected.value
         a11yStatusView.text = if (a11yOn) {
-            "Accessibility Overlay (TYPE_ACCESSIBILITY_OVERLAY): ACTIVE — open Gemini APK"
+            I18n.t("android.a11y.active")
         } else {
-            "Accessibility Overlay: OFF (use Auto-Enable A11y via Shizuku or open Settings)"
-        }
-
-        val canDraw = Settings.canDrawOverlays(this)
-        overlayStatusView.text = "Fallback mode (no Accessibility): Overlay permission ${if (canDraw) "Granted" else "Not granted"}"
-        toggleFallbackBtn.text = if (PiOverlayService.isRunning.value) "Stop Fallback" else "Start Fallback"
-    }
-
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
-            }
+            I18n.t("android.a11y.off")
         }
     }
 }

@@ -2,9 +2,6 @@ import * as z from "zod/v4";
 
 export const GEMINI_WORKSPACE_CONFIG_VERSION = 1 as const;
 
-export const GEMINI_WORKSPACE_CONFIG_SCHEMA_URL =
-  "https://raw.githubusercontent.com/Waishnav/devspace/main/schema/v1/devspace.schema.json";
-
 export const DEFAULT_AGY_EXPOSED_TOOLS = [
   "read_file",
   "write_file",
@@ -19,11 +16,11 @@ const serverConfigSchema = z.object({
   publicBaseUrl: z.string().url().nullable().default(null),
   allowedHosts: z.array(z.string().trim().min(1)).default([]),
   trustProxy: z.union([z.boolean(), z.literal("loopback")]).default(false),
-}).passthrough().prefault({});
+}).strict().prefault({});
 
 const storageConfigSchema = z.object({
   stateDir: z.string().trim().min(1).default("~/.local/share/gemini-workspace"),
-}).passthrough().prefault({});
+}).strict().prefault({});
 
 const agyConfigSchema = z.object({
   bin: z.string().trim().min(1).optional(),
@@ -36,20 +33,20 @@ const agyConfigSchema = z.object({
   maxTurnsPerSession: z.number().int().min(5).max(1_000).default(80),
   sessionIdleTtlMs: z.number().int().min(60_000).max(24 * 60 * 60_000).default(30 * 60_000),
   exposedTools: z.array(z.string().trim().min(1)).min(1).default([...DEFAULT_AGY_EXPOSED_TOOLS]),
-}).passthrough().prefault({});
+}).strict().prefault({});
 
 const skillsConfigSchema = z.object({
   enabled: z.boolean().default(true),
   paths: z.array(z.string().trim().min(1)).default([]),
-}).passthrough().prefault({});
+}).strict().prefault({});
 
 const codeModeConfigSchema = z.object({
   enabled: z.boolean().default(true),
-}).passthrough().prefault({});
+}).strict().prefault({});
 
 const uiConfigSchema = z.object({
   enabled: z.boolean().default(true),
-}).passthrough().prefault({});
+}).strict().prefault({});
 
 const activityConfigSchema = z.object({
   enabled: z.boolean().default(true),
@@ -59,7 +56,7 @@ const activityConfigSchema = z.object({
   ).default([]),
   eventBufferSize: z.number().int().min(50).max(5_000).default(500),
   sseHeartbeatMs: z.number().int().min(5_000).max(60_000).default(15_000),
-}).passthrough().prefault({});
+}).strict().prefault({});
 
 const loggingConfigSchema = z.object({
   level: z.enum(["silent", "error", "warn", "info", "debug"]).default("info"),
@@ -68,7 +65,7 @@ const loggingConfigSchema = z.object({
   assets: z.boolean().default(false),
   toolCalls: z.boolean().default(true),
   shellCommands: z.boolean().default(false),
-}).passthrough().prefault({});
+}).strict().prefault({});
 
 const oauthConfigSchema = z.object({
   accessTokenTtlSeconds: z.number().int().positive().default(60 * 60),
@@ -90,15 +87,10 @@ const oauthConfigSchema = z.object({
     "localhost",
     "127.0.0.1",
   ]),
-}).passthrough().prefault({});
+}).strict().prefault({});
 
-/**
- * `.passthrough()` allows existing config.jsonc files written by
- * older Synrex/DevSpace versions (`node`, `cluster`, `workspaces`, `tools`, etc.)
- * to load without breaking.
- */
 export const geminiWorkspaceConfigSchema = z.object({
-  $schema: z.string().url().default(GEMINI_WORKSPACE_CONFIG_SCHEMA_URL),
+  $schema: z.string().url().optional(),
   configVersion: z.literal(GEMINI_WORKSPACE_CONFIG_VERSION).default(GEMINI_WORKSPACE_CONFIG_VERSION),
   server: serverConfigSchema,
   storage: storageConfigSchema,
@@ -109,7 +101,7 @@ export const geminiWorkspaceConfigSchema = z.object({
   activity: activityConfigSchema,
   logging: loggingConfigSchema,
   oauth: oauthConfigSchema,
-}).passthrough();
+}).strict();
 
 export type GeminiWorkspaceConfig = z.output<typeof geminiWorkspaceConfigSchema>;
 export type GeminiWorkspaceConfigInput = z.input<typeof geminiWorkspaceConfigSchema>;

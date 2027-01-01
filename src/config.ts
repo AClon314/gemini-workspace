@@ -57,7 +57,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const stateDir = resolve(expandHomePath(stored.storage.stateDir));
   const host = stored.server.host;
   const port = stored.server.port;
-  const listenPortOverride = env.GEMINI_WORKSPACE_LISTEN_PORT ?? env.SYNREX_CORE_LISTEN_PORT;
+  const listenPortOverride = env.GEMINI_WORKSPACE_LISTEN_PORT;
   const listenPort = listenPortOverride !== undefined ? parseListenPort(listenPortOverride) : port;
 
   const publicBaseUrl = parsePublicBaseUrl(

@@ -157,9 +157,9 @@ data class SseFrame(
 
 data class PiOverlayConfig(
     val serverUrl: String = DEFAULT_SERVER_URL,
-    val readToken: String = "",
     val onlyOverGemini: Boolean = true,
     val includeGoogleApp: Boolean = false,
+    val language: String = "auto",
 ) {
     val normalizedServerUrl: String
         get() = serverUrl.trim().trimEnd('/').ifEmpty { DEFAULT_SERVER_URL }

@@ -9,6 +9,7 @@ import android.view.accessibility.AccessibilityEvent
 import com.geminiworkspace.pioverlay.data.ActivityStreamClient
 import com.geminiworkspace.pioverlay.data.CallStatus
 import com.geminiworkspace.pioverlay.data.ConfigStore
+import com.geminiworkspace.pioverlay.data.I18n
 import com.geminiworkspace.pioverlay.data.StreamUiState
 import com.geminiworkspace.pioverlay.data.TraceBinding
 import kotlinx.coroutines.CoroutineScope
@@ -68,10 +69,10 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         configStore = ConfigStore(this)
+        I18n.init(this, configStore.load().language)
         streamClient = ActivityStreamClient(serviceScope)
         overlayController = OverlayController(
             context = this,
-            useAccessibilityOverlay = true,
             onRequestStop = {
                 overlayManuallyDisabled = true
                 overlayController.setVisible(false)
@@ -94,6 +95,7 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         if (!::configStore.isInitialized) return
         overlayManuallyDisabled = false
         val cfg = configStore.load()
+        I18n.init(this, cfg.language)
         streamClient.start(cfg)
         val pkg = _foregroundPackage.value ?: rootInActiveWindow?.packageName?.toString()
         if (pkg != null && _foregroundPackage.value == null) {

@@ -43,7 +43,7 @@ test("schema cleaner strips Gemini-incompatible keywords and lowercases types", 
   assert.deepEqual(props.Mode?.enum, ["status"]);
 });
 
-test("config schema accepts legacy Synrex keys and defaults refreshTokenGraceSeconds to 300", () => {
+test("config schema enforces strict keys and defaults refreshTokenGraceSeconds to 300", () => {
   const parsed = geminiWorkspaceConfigSchema.parse({
     configVersion: 1,
     server: {
@@ -51,11 +51,7 @@ test("config schema accepts legacy Synrex keys and defaults refreshTokenGraceSec
       port: 7676,
       publicBaseUrl: "https://example.ts.net",
     },
-    node: { alias: null, labels: {} },
-    cluster: { role: "standalone" },
-    workspaces: { allowedRoots: ["/Users/test"] },
-    storage: { stateDir: "~/.local/share/gemini-workspace", metadataRetentionDays: 90 },
-    tools: { mode: "codex" },
+    storage: { stateDir: "~/.local/share/gemini-workspace" },
   });
 
   assert.equal(parsed.oauth.refreshTokenGraceSeconds, 300);
@@ -66,6 +62,12 @@ test("config schema accepts legacy Synrex keys and defaults refreshTokenGraceSec
     "run_command",
     "manage_task",
   ]);
+  assert.throws(() =>
+    geminiWorkspaceConfigSchema.parse({
+      configVersion: 1,
+      node: { alias: null },
+    }),
+  );
 });
 
 test(

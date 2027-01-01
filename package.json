@@ -30,7 +30,8 @@
     "start:stdio": "node bin/mcp-stdio.js",
     "test": "tsx --import ./bin/silence-sqlite-warning.js --test --test-concurrency=1 \"src/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "build:pi": "pnpm --filter @gemini-workspace/pi-mode-core build && pnpm --filter @gemini-workspace/gemini-pi-mode-ext build:all && pnpm --filter @gemini-workspace/gemini-pi-mode-userscript build",
+    "i18n:check": "node packages/i18n/scripts/check-parity.mjs",
+    "build:pi": "pnpm --filter @gemini-workspace/i18n build && pnpm --filter @gemini-workspace/pi-mode-core build && pnpm --filter @gemini-workspace/gemini-pi-mode-ext build:all && pnpm --filter @gemini-workspace/gemini-pi-mode-userscript build",
     "test:pi": "pnpm --filter @gemini-workspace/pi-mode-core test",
     "typecheck:pi": "pnpm --filter @gemini-workspace/pi-mode-core typecheck && pnpm --filter @gemini-workspace/gemini-pi-mode-userscript typecheck"
   },

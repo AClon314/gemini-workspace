@@ -53,21 +53,17 @@ class ActivityStreamClient(
         cachedDeviceBaseUrl = null
     }
 
-    private fun resolveBearerTokenSync(config: PiOverlayConfig, forceRefresh: Boolean = false): Pair<String, Boolean> {
-        val manual = config.readToken.trim()
-        if (manual.isNotEmpty()) {
-            return manual to false
-        }
+    private fun resolveBearerTokenSync(config: PiOverlayConfig, forceRefresh: Boolean = false): String {
         val baseUrl = config.normalizedServerUrl
         val now = System.currentTimeMillis()
         val existing = cachedDeviceSession
         if (!forceRefresh && existing != null && cachedDeviceBaseUrl == baseUrl && existing.expiresAtMs - now > 60_000L) {
-            return existing.token to true
+            return existing.token
         }
         val session = DeviceKeyAuth.authenticateSync(baseUrl)
         cachedDeviceSession = session
         cachedDeviceBaseUrl = baseUrl
-        return session.token to true
+        return session.token
     }
 
     fun start(config: PiOverlayConfig) {
@@ -84,13 +80,13 @@ class ActivityStreamClient(
                 }
 
                 try {
-                    val (token, isDeviceAuth) = resolveBearerTokenSync(config)
+                    val token = resolveBearerTokenSync(config)
                     val snapshot = try {
                         fetchCallsSync(baseUrl, token)
                     } catch (e: HttpStatusException) {
-                        if (isDeviceAuth && e.code == 401) {
+                        if (e.code == 401) {
                             clearDeviceSession()
-                            val (freshToken, _) = resolveBearerTokenSync(config, forceRefresh = true)
+                            val freshToken = resolveBearerTokenSync(config, forceRefresh = true)
                             fetchCallsSync(baseUrl, freshToken)
                         } else {
                             throw e
@@ -99,7 +95,7 @@ class ActivityStreamClient(
                     applySnapshot(snapshot)
                     attempt = 0
 
-                    val activeToken = cachedDeviceSession?.takeIf { isDeviceAuth }?.token ?: token
+                    val activeToken = cachedDeviceSession?.token ?: token
                     openSseSync(baseUrl, activeToken, _state.value.latestEventId) { frame ->
                         handleFrame(frame, baseUrl, activeToken)
                     }
@@ -108,15 +104,13 @@ class ActivityStreamClient(
                     _state.update {
                         it.copy(
                             connectionState = ConnectionState.UNAUTHORIZED,
-                            lastError = e.message ?: "设备未授权",
+                            lastError = e.message ?: I18n.t("common.status.auth_required"),
                         )
                     }
                     return@launch
                 } catch (e: HttpStatusException) {
                     if (e.code == 401 || e.code == 403) {
-                        if (config.readToken.isBlank()) {
-                            clearDeviceSession()
-                        }
+                        clearDeviceSession()
                         _state.update {
                             it.copy(
                                 connectionState = ConnectionState.UNAUTHORIZED,
@@ -165,13 +159,13 @@ class ActivityStreamClient(
         withContext(Dispatchers.IO) {
             runCatching {
                 val baseUrl = config.normalizedServerUrl
-                val (token, isDeviceAuth) = resolveBearerTokenSync(config, forceRefresh = config.readToken.isBlank())
+                val token = resolveBearerTokenSync(config, forceRefresh = true)
                 try {
                     fetchCallsSync(baseUrl, token)
                 } catch (e: HttpStatusException) {
-                    if (isDeviceAuth && e.code == 401) {
+                    if (e.code == 401) {
                         clearDeviceSession()
-                        val (freshToken, _) = resolveBearerTokenSync(config, forceRefresh = true)
+                        val freshToken = resolveBearerTokenSync(config, forceRefresh = true)
                         fetchCallsSync(baseUrl, freshToken)
                     } else {
                         throw e
@@ -187,7 +181,7 @@ class ActivityStreamClient(
         val baseUrl = config.normalizedServerUrl
         scope.launch(Dispatchers.IO) {
             runCatching {
-                val (token, _) = resolveBearerTokenSync(config)
+                val token = resolveBearerTokenSync(config)
                 val payload = JSONObject().apply {
                     val arr = JSONArray()
                     for (b in bindings.take(50)) {

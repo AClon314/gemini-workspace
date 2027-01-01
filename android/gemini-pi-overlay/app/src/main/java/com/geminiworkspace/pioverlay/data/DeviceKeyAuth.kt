@@ -29,7 +29,7 @@ data class DeviceSessionToken(
 
 class DeviceUnauthorizedException(
     val keyId: String,
-    message: String = "设备未授权 (Key ID: $keyId)",
+    message: String = I18n.t("auth.device.unauthorized", "keyId" to keyId),
 ) : Exception(message)
 
 object DeviceKeyAuth {
@@ -94,7 +94,7 @@ object DeviceKeyAuth {
             throw DeviceUnauthorizedException(identity.keyId)
         }
         if (challengeCode == 404) {
-            throw HttpStatusException(404, "服务端尚未启用设备公钥认证，请重启服务端")
+            throw HttpStatusException(404, I18n.t("auth.device.server_unsupported"))
         }
         if (challengeCode !in 200..299) {
             throw HttpStatusException(challengeCode, "Challenge HTTP $challengeCode")
@@ -116,7 +116,10 @@ object DeviceKeyAuth {
 
         val (verifyCode, verifyBody) = postJsonSync("$baseUrl/web/api/auth/verify", verifyReq)
         if (verifyCode == 401 || verifyCode == 403) {
-            throw DeviceUnauthorizedException(identity.keyId, "设备签名验证失败 (HTTP $verifyCode)")
+            throw DeviceUnauthorizedException(
+                identity.keyId,
+                I18n.t("auth.device.verify_failed", "code" to verifyCode),
+            )
         }
         if (verifyCode !in 200..299) {
             throw HttpStatusException(verifyCode, "Verify HTTP $verifyCode")

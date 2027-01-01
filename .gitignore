@@ -11,3 +11,6 @@ android/**/.gradle/
 android/**/build/
 android/**/local.properties
 android/**/.env
+
+# Synced from packages/i18n/locales at Gradle preBuild
+android/gemini-pi-overlay/app/src/main/assets/i18n/
