@@ -198,16 +198,23 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     const turnFilter = typeof req.query.turn === "string" && req.query.turn
       ? req.query.turn
       : undefined;
+    const includeAll = req.query.all === "1" || req.query.all === "true";
+    const parsedDays = typeof req.query.days === "string" && /^\d+$/.test(req.query.days.trim())
+      ? Number.parseInt(req.query.days.trim(), 10)
+      : undefined;
+    const windowOpts = { windowDays: parsedDays, includeAll };
     res.json({
       activeSessions: activeMcpSessions(),
       latestEventId: activity.latestEventId(),
-      sessions: activity.listSessions(),
-      threads: activity.listThreads(),
+      retention: activity.getRetentionConfig(),
+      sessions: activity.listSessions(windowOpts),
+      threads: activity.listThreads(windowOpts),
       calls: activity.listCalls({
         mcpSessionId: sessionFilter,
         threadKey: threadFilter,
         turnHash: turnFilter,
         limit: 150,
+        ...windowOpts,
       }),
     });
   });

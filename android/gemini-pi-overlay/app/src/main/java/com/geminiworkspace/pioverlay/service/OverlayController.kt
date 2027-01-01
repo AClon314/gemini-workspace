@@ -83,6 +83,126 @@ class OverlayController(
     private var cursorVisible = true
     private var liveTickScheduled = false
 
+    // Per-turn token throughput (toks/s) tracking: live during streaming, frozen upon completion
+    private data class TurnTokenStats(
+        val firstTokenUptimeMs: Long,
+        var lastUpdateUptimeMs: Long,
+        var baseTokens: Double,
+        var maxTokens: Double,
+        var toksPerSec: Double,
+        var finalized: Boolean,
+    )
+
+    private val turnTokenStats = LinkedHashMap<String, TurnTokenStats>()
+    private var activeStreamingTurnKey: String? = null
+    private var activeStreamingStats: TurnTokenStats? = null
+
+    private fun updateTurnTokenMetrics(anchor: ViewportAnchor?, streamingNow: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        val turnHash = anchor?.activeTurnHash
+        val tokens = anchor?.activeResponseEstimatedTokens ?: 0.0
+
+        if (streamingNow) {
+            if (!wasStreaming) {
+                // Fresh generation started
+                val key = turnHash ?: "__live__"
+                activeStreamingTurnKey = key
+                activeStreamingStats = if (tokens > 0.5) {
+                    TurnTokenStats(
+                        firstTokenUptimeMs = now,
+                        lastUpdateUptimeMs = now,
+                        baseTokens = tokens,
+                        maxTokens = tokens,
+                        toksPerSec = 0.0,
+                        finalized = false,
+                    )
+                } else {
+                    null
+                }
+            } else {
+                // Continue active generation
+                if (turnHash != null && activeStreamingTurnKey == "__live__") {
+                    activeStreamingTurnKey = turnHash
+                }
+                val stats = activeStreamingStats
+                if (stats == null) {
+                    if (tokens > 0.5) {
+                        activeStreamingStats = TurnTokenStats(
+                            firstTokenUptimeMs = now,
+                            lastUpdateUptimeMs = now,
+                            baseTokens = 0.0,
+                            maxTokens = tokens,
+                            toksPerSec = 0.0,
+                            finalized = false,
+                        )
+                    }
+                } else {
+                    // If the new turn's container replaced an older turn's container, reset baseline
+                    if (tokens < stats.baseTokens) {
+                        stats.baseTokens = 0.0
+                        stats.maxTokens = tokens
+                    }
+                    if (tokens > stats.maxTokens) {
+                        stats.maxTokens = tokens
+                        stats.lastUpdateUptimeMs = now
+                    }
+                    val generated = (stats.maxTokens - stats.baseTokens).coerceAtLeast(0.0)
+                    val elapsedMs = (now - stats.firstTokenUptimeMs).coerceAtLeast(1L)
+                    if (elapsedMs >= 400L && generated >= 2.0) {
+                        stats.toksPerSec = generated / (elapsedMs / 1000.0)
+                    }
+                }
+            }
+            val key = turnHash ?: activeStreamingTurnKey
+            val stats = activeStreamingStats
+            if (key != null && stats != null) {
+                turnTokenStats[key] = stats
+                trimTurnTokenStats()
+            }
+        } else if (wasStreaming) {
+            // Generation just completed -> freeze final toks/s for this turn
+            val stats = activeStreamingStats
+            if (stats != null) {
+                if (tokens > stats.maxTokens) {
+                    stats.maxTokens = tokens
+                    stats.lastUpdateUptimeMs = now
+                }
+                val generated = (stats.maxTokens - stats.baseTokens).coerceAtLeast(0.0)
+                val endMs = maxOf(stats.lastUpdateUptimeMs, stats.firstTokenUptimeMs + 250L)
+                val elapsedMs = (endMs - stats.firstTokenUptimeMs).coerceAtLeast(250L)
+                if (generated >= 2.0) {
+                    stats.toksPerSec = generated / (elapsedMs / 1000.0)
+                }
+                stats.finalized = true
+                val key = turnHash ?: activeStreamingTurnKey
+                if (key != null && key != "__live__") {
+                    turnTokenStats[key] = stats
+                    trimTurnTokenStats()
+                }
+            }
+            activeStreamingStats = null
+            activeStreamingTurnKey = null
+        }
+    }
+
+    private fun trimTurnTokenStats() {
+        while (turnTokenStats.size > 40) {
+            val firstKey = turnTokenStats.keys.firstOrNull() ?: break
+            turnTokenStats.remove(firstKey)
+        }
+    }
+
+    private fun currentTurnToksPerSec(): Double? {
+        val anchor = lastAnchor ?: return null
+        if (anchor.isStreaming) {
+            val live = activeStreamingStats?.toksPerSec ?: 0.0
+            return live.takeIf { it > 0.1 }
+        }
+        val key = anchor.activeTurnHash ?: return null
+        val saved = turnTokenStats[key]?.toksPerSec ?: 0.0
+        return saved.takeIf { it > 0.1 }
+    }
+
     private val flingSettleRunnable = Runnable {
         rootContainer?.animate()?.alpha(1f)?.setDuration(110L)?.start()
     }
@@ -91,6 +211,10 @@ class OverlayController(
         override fun run() {
             liveTickScheduled = false
             if (!attached || !showingLiveCanvas || expanded) return
+            if (lastAnchor?.isStreaming != true) {
+                detachLiveCanvas()
+                return
+            }
 
             cursorVisible = !cursorVisible
             var needsAnotherTick = false
@@ -179,6 +303,7 @@ class OverlayController(
 
     fun updateViewportAnchor(anchor: ViewportAnchor?) {
         val streamingNow = anchor?.isStreaming == true
+        val prevWasStreaming = wasStreaming
         val prevThreadKey = lastAnchor?.activeThreadKey
         val nextThreadKey = anchor?.activeThreadKey
         if (nextThreadKey != prevThreadKey && nextThreadKey != null) {
@@ -187,12 +312,18 @@ class OverlayController(
                 .filter { it.status != CallStatus.RUNNING }
                 .maxOfOrNull { it.id } ?: 0L
         }
+        updateTurnTokenMetrics(anchor, streamingNow)
         wasStreaming = streamingNow
         lastAnchor = anchor
 
         val container = rootContainer ?: return
         val lp = layoutParams ?: return
         if (!attached) return
+
+        // Refresh pill/drawer immediately when streaming finishes so finalized toks/s is rendered
+        if (prevWasStreaming && !streamingNow) {
+            rebuildContent()
+        }
 
         // Expanded Trace Drawer stays pinned cleanly inside the safe viewport unless dragged
         if (expanded) {
@@ -541,6 +672,7 @@ class OverlayController(
             liveElapsedMs = elapsedMap,
             revealChars = revealProgress,
             cursorVisible = cursorVisible,
+            toksPerSec = currentTurnToksPerSec(),
             onToggleCall = { id ->
                 expandedCallId = if (expandedCallId == id) null else id
                 rebuildLiveCanvasContent()
@@ -586,6 +718,8 @@ class OverlayController(
                     activeTurnHash = lastAnchor?.activeTurnHash,
                     activePromptPreview = lastAnchor?.activePromptPreview,
                     domSubagentCount = lastAnchor?.domSubagentCount ?: 0,
+                    turnToksPerSec = currentTurnToksPerSec(),
+                    turnIsStreaming = lastAnchor?.isStreaming == true,
                     showAllSessions = showAllSessions,
                     expandedCallId = expandedCallId,
                     isManualPosition = userDragged || drawerDragged,
@@ -676,6 +810,7 @@ class OverlayController(
                     threadCallCount = threadCalls.size,
                     scopedRunningCount = scopedRunningCount,
                     hasActiveScope = hasActiveScope,
+                    turnToksPerSec = currentTurnToksPerSec(),
                     onToggleExpand = {
                         selectedScope = when {
                             turnCalls.isNotEmpty() || lastAnchor?.isStreaming == true -> TraceScope.THIS_TURN

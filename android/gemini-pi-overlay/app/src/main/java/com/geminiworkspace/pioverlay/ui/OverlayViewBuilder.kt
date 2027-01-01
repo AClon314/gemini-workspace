@@ -92,6 +92,14 @@ enum class TraceScope {
 
 class OverlayViewBuilder(private val context: Context) {
     private val density = context.resources.displayMetrics.density
+    private fun formatToksPerSec(rate: Double): String {
+        return if (rate >= 100.0) {
+            String.format(java.util.Locale.US, "%.0f tok/s", rate)
+        } else {
+            String.format(java.util.Locale.US, "%.1f tok/s", rate)
+        }
+    }
+
     private fun dp(v: Int): Int = (v * density).toInt()
 
     fun roundedBg(fillColor: Int, strokeColor: Int? = null, radiusDp: Int = 16): GradientDrawable =
@@ -123,6 +131,7 @@ class OverlayViewBuilder(private val context: Context) {
         threadCallCount: Int = 0,
         scopedRunningCount: Int = 0,
         hasActiveScope: Boolean = false,
+        turnToksPerSec: Double? = null,
         onToggleExpand: () -> Unit,
     ): LinearLayout {
         val p = OverlayPalette.forContext(context)
@@ -135,7 +144,7 @@ class OverlayViewBuilder(private val context: Context) {
         }
 
         val running = if (hasActiveScope) scopedRunningCount else cluster.runningCallCount
-        val label = when {
+        val baseLabel = when {
             state.connectionState == ConnectionState.UNAUTHORIZED -> "鉴权"
             state.connectionState == ConnectionState.ERROR -> "离线"
             state.connectionState == ConnectionState.RECONNECTING || state.connectionState == ConnectionState.CONNECTING -> "连接…"
@@ -145,6 +154,15 @@ class OverlayViewBuilder(private val context: Context) {
             hasActiveScope -> "Gemini"
             state.calls.isNotEmpty() -> "${state.calls.size} 条"
             else -> "Gemini"
+        }
+        val showToksInPill = turnToksPerSec != null &&
+            turnToksPerSec > 0.1 &&
+            state.connectionState == ConnectionState.CONNECTED &&
+            (maxWidthPx == null || maxWidthPx >= dp(148))
+        val label = if (showToksInPill) {
+            "$baseLabel · ${formatToksPerSec(turnToksPerSec!!)}"
+        } else {
+            baseLabel
         }
 
         val textMaxWidth = if (maxWidthPx != null) {
@@ -195,6 +213,7 @@ class OverlayViewBuilder(private val context: Context) {
         liveElapsedMs: Map<Long, Long>,
         revealChars: Map<Long, Int>,
         cursorVisible: Boolean,
+        toksPerSec: Double? = null,
         onToggleCall: (Long) -> Unit,
         onOpenFullDrawer: () -> Unit,
     ): LinearLayout {
@@ -245,6 +264,21 @@ class OverlayViewBuilder(private val context: Context) {
                     }
                     setOnClickListener { onOpenFullDrawer() }
                 })
+
+                if (toksPerSec != null && toksPerSec > 0.1) {
+                    addView(TextView(context).apply {
+                        text = formatToksPerSec(toksPerSec)
+                        setTextColor(p.accent)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                        typeface = Typeface.MONOSPACE
+                        background = roundedBg(p.tonal, p.border, 10)
+                        setPadding(dp(7), dp(3), dp(7), dp(3))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { marginEnd = dp(6) }
+                    })
+                }
 
                 addView(TextView(context).apply {
                     text = "Trace"
@@ -488,6 +522,8 @@ class OverlayViewBuilder(private val context: Context) {
         activeTurnHash: String?,
         activePromptPreview: String?,
         domSubagentCount: Int = 0,
+        turnToksPerSec: Double? = null,
+        turnIsStreaming: Boolean = false,
         showAllSessions: Boolean,
         expandedCallId: Long?,
         isManualPosition: Boolean = false,
@@ -593,10 +629,16 @@ class OverlayViewBuilder(private val context: Context) {
                 approxChannels > 0 -> " · 本地通道: ≈$approxChannels"
                 else -> ""
             }
-            if (scope == TraceScope.THIS_TURN && (!activePromptPreview.isNullOrBlank() || subagentBadge.isNotEmpty())) {
+            val toksBadge = if (turnToksPerSec != null && turnToksPerSec > 0.1) {
+                val speed = formatToksPerSec(turnToksPerSec)
+                if (turnIsStreaming) " · ⚡$speed" else " · $speed"
+            } else {
+                ""
+            }
+            if (scope == TraceScope.THIS_TURN && (!activePromptPreview.isNullOrBlank() || subagentBadge.isNotEmpty() || toksBadge.isNotEmpty())) {
                 addView(TextView(context).apply {
                     val promptPart = if (!activePromptPreview.isNullOrBlank()) "Q: $activePromptPreview" else "单次执行"
-                    text = "$promptPart$subagentBadge"
+                    text = "$promptPart$subagentBadge$toksBadge"
                     setTextColor(p.muted)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                     maxLines = 2

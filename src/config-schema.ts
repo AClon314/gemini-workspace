@@ -50,7 +50,11 @@ const uiConfigSchema = z.object({
 
 const activityConfigSchema = z.object({
   enabled: z.boolean().default(true),
-  maxCalls: z.number().int().min(50).max(10_000).default(500),
+  maxCalls: z.number().int().min(0).max(1_000_000).default(5_000),
+  /** Days to retain activity rows in SQLite (0 = keep forever, no rotation). */
+  storageRetentionDays: z.number().int().min(0).max(3650).default(30),
+  /** Default days window served to clients (0 = serve all stored records). */
+  clientWindowDays: z.number().int().min(0).max(3650).default(7),
   allowedOrigins: z.array(
     z.string().trim().min(1).refine((v) => v !== "*", "Wildcard '*' is not allowed in activity.allowedOrigins"),
   ).default([]),

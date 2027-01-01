@@ -36,6 +36,8 @@ export interface ServerConfig {
   activity: {
     enabled: boolean;
     maxCalls: number;
+    storageRetentionDays: number;
+    clientWindowDays: number;
     readToken?: string;
     allowedOrigins: string[];
     eventBufferSize: number;
@@ -133,6 +135,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     activity: {
       enabled: stored.activity.enabled,
       maxCalls: stored.activity.maxCalls,
+      storageRetentionDays: stored.activity.storageRetentionDays,
+      clientWindowDays: stored.activity.clientWindowDays,
       readToken: parseOptionalSecret(
         env.GEMINI_WORKSPACE_ACTIVITY_READ_TOKEN ?? files.auth.activityReadToken,
       ),

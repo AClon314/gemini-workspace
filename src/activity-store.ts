@@ -69,6 +69,20 @@ export interface ReplayResult {
   resyncRequired: boolean;
 }
 
+export interface ActivityRetentionOptions {
+  /** Days to retain activity rows in SQLite (0 = keep forever / disable rotation). Default: 30. */
+  storageRetentionDays?: number;
+  /** Default days window served to clients (0 = serve all stored records). Default: 7. */
+  clientWindowDays?: number;
+}
+
+export interface ActivityRetentionConfig {
+  maxCalls: number;
+  storageRetentionDays: number;
+  clientWindowDays: number;
+}
+
+const MS_PER_DAY = 86_400_000;
 const MAX_ARGS_CHARS = 8_000;
 const MAX_OUTPUT_CHARS = 8_000;
 
@@ -78,6 +92,8 @@ export class ActivityStore {
   private readonly finishStmt: StatementSync;
   private readonly getByIdStmt: StatementSync;
   private readonly pruneStmt: StatementSync;
+  private readonly pruneByAgeStmt: StatementSync;
+  private readonly pruneOrphanBindingsStmt: StatementSync;
   private readonly listSessionsStmt: StatementSync;
   private readonly listCallsBySessionStmt: StatementSync;
   private readonly listCallsByThreadStmt: StatementSync;
@@ -88,15 +104,20 @@ export class ActivityStore {
   private readonly emitter = new EventEmitter();
   private readonly eventBuffer: ActivityEvent[] = [];
   private readonly maxEventBufferSize: number;
+  private readonly storageRetentionDays: number;
+  private readonly clientWindowDays: number;
   private nextEventId = 1;
   private insertCount = 0;
 
   constructor(
     stateDir: string,
-    private readonly maxCalls = 500,
+    private readonly maxCalls = 5_000,
     eventBufferSize = 500,
+    retention: ActivityRetentionOptions = {},
   ) {
     this.maxEventBufferSize = Math.max(50, eventBufferSize);
+    this.storageRetentionDays = normalizeDays(retention.storageRetentionDays, 30);
+    this.clientWindowDays = normalizeDays(retention.clientWindowDays, 7);
     this.emitter.setMaxListeners(100);
     this.database = openDatabase(stateDir);
     this.insertStmt = this.database.sqlite.prepare(
@@ -127,6 +148,13 @@ export class ActivityStore {
          select id from mcp_activity_calls order by id desc limit 1 offset ?
        )`,
     );
+    this.pruneByAgeStmt = this.database.sqlite.prepare(
+      `delete from mcp_activity_calls where created_at < ?`,
+    );
+    this.pruneOrphanBindingsStmt = this.database.sqlite.prepare(
+      `delete from mcp_activity_bindings
+       where call_id not in (select id from mcp_activity_calls)`,
+    );
     this.listSessionsStmt = this.database.sqlite.prepare(
       `select
          mcp_session_id,
@@ -135,29 +163,31 @@ export class ActivityStore {
          sum(case when status = 'running' then 1 else 0 end) as running_count,
          max(created_at) as last_call_at
        from mcp_activity_calls
+       where created_at >= ?
        group by mcp_session_id
        order by last_call_at desc`,
     );
     this.listCallsBySessionStmt = this.database.sqlite.prepare(
       `${selectCallWithBinding}
-       where c.mcp_session_id = ?
+       where c.mcp_session_id = ? and c.created_at >= ?
        order by c.id desc
        limit ?`,
     );
     this.listCallsByThreadStmt = this.database.sqlite.prepare(
       `${selectCallWithBinding}
-       where b.thread_key = ?
+       where b.thread_key = ? and c.created_at >= ?
        order by c.id desc
        limit ?`,
     );
     this.listCallsByTurnStmt = this.database.sqlite.prepare(
       `${selectCallWithBinding}
-       where b.turn_hash = ?
+       where b.turn_hash = ? and c.created_at >= ?
        order by c.id desc
        limit ?`,
     );
     this.listCallsAllStmt = this.database.sqlite.prepare(
       `${selectCallWithBinding}
+       where c.created_at >= ?
        order by c.id desc
        limit ?`,
     );
@@ -182,10 +212,41 @@ export class ActivityStore {
          max(b.bound_at) as last_bound_at
        from mcp_activity_bindings b
        inner join mcp_activity_calls c on c.id = b.call_id
+       where c.created_at >= ?
        group by b.thread_key
        order by last_bound_at desc
        limit 50`,
     );
+
+    if (this.storageRetentionDays > 0) {
+      this.pruneExpired();
+    }
+  }
+
+  getRetentionConfig(): ActivityRetentionConfig {
+    return {
+      maxCalls: this.maxCalls,
+      storageRetentionDays: this.storageRetentionDays,
+      clientWindowDays: this.clientWindowDays,
+    };
+  }
+
+  pruneExpired(nowMs = Date.now()): { deletedCalls: number; deletedBindings: number } {
+    let deletedCalls = 0;
+    if (this.storageRetentionDays > 0) {
+      const cutoff = new Date(nowMs - this.storageRetentionDays * MS_PER_DAY).toISOString();
+      const res = this.pruneByAgeStmt.run(cutoff);
+      deletedCalls += Number(res.changes ?? 0);
+    }
+    if (this.maxCalls > 0) {
+      const res = this.pruneStmt.run(Math.max(0, this.maxCalls - 1));
+      deletedCalls += Number(res.changes ?? 0);
+    }
+    const orphanRes = this.pruneOrphanBindingsStmt.run();
+    return {
+      deletedCalls,
+      deletedBindings: Number(orphanRes.changes ?? 0),
+    };
   }
 
   startCall(entry: {
@@ -382,8 +443,9 @@ export class ActivityStore {
     };
   }
 
-  listSessions(): ActivitySessionSummary[] {
-    const rows = this.listSessionsStmt.all() as Array<{
+  listSessions(options: { windowDays?: number; includeAll?: boolean } = {}): ActivitySessionSummary[] {
+    const cutoff = this.resolveWindowCutoff(options.windowDays, options.includeAll);
+    const rows = this.listSessionsStmt.all(cutoff) as Array<{
       mcp_session_id: string;
       call_count: number;
       error_count: number | null;
@@ -449,8 +511,9 @@ export class ActivityStore {
     return saved;
   }
 
-  listThreads(): ThreadTraceSummary[] {
-    const rows = this.listThreadsStmt.all() as Array<{
+  listThreads(options: { windowDays?: number; includeAll?: boolean } = {}): ThreadTraceSummary[] {
+    const cutoff = this.resolveWindowCutoff(options.windowDays, options.includeAll);
+    const rows = this.listThreadsStmt.all(cutoff) as Array<{
       thread_key: string;
       thread_title: string;
       turn_count: number;
@@ -467,16 +530,24 @@ export class ActivityStore {
   }
 
   listCalls(
-    options: { mcpSessionId?: string; threadKey?: string; turnHash?: string; limit?: number } = {},
+    options: {
+      mcpSessionId?: string;
+      threadKey?: string;
+      turnHash?: string;
+      limit?: number;
+      windowDays?: number;
+      includeAll?: boolean;
+    } = {},
   ): ActivityCallRecord[] {
     const limit = Math.max(1, Math.min(options.limit ?? 100, 500));
+    const cutoff = this.resolveWindowCutoff(options.windowDays, options.includeAll);
     const rows = options.turnHash
-      ? (this.listCallsByTurnStmt.all(options.turnHash, limit) as Array<Record<string, unknown>>)
+      ? (this.listCallsByTurnStmt.all(options.turnHash, cutoff, limit) as Array<Record<string, unknown>>)
       : options.threadKey
-        ? (this.listCallsByThreadStmt.all(options.threadKey, limit) as Array<Record<string, unknown>>)
+        ? (this.listCallsByThreadStmt.all(options.threadKey, cutoff, limit) as Array<Record<string, unknown>>)
         : options.mcpSessionId
-          ? (this.listCallsBySessionStmt.all(options.mcpSessionId, limit) as Array<Record<string, unknown>>)
-          : (this.listCallsAllStmt.all(limit) as Array<Record<string, unknown>>);
+          ? (this.listCallsBySessionStmt.all(options.mcpSessionId, cutoff, limit) as Array<Record<string, unknown>>)
+          : (this.listCallsAllStmt.all(cutoff, limit) as Array<Record<string, unknown>>);
 
     return rows.map(mapRow);
   }
@@ -501,13 +572,26 @@ export class ActivityStore {
     return event;
   }
 
+  private resolveWindowCutoff(windowDays?: number, includeAll?: boolean): string {
+    if (includeAll) return "";
+    const days = windowDays !== undefined ? normalizeDays(windowDays, 0) : this.clientWindowDays;
+    if (days <= 0) return "";
+    return new Date(Date.now() - days * MS_PER_DAY).toISOString();
+  }
+
   private maybePrune(): void {
     this.insertCount += 1;
-    const pruneEvery = Math.max(1, Math.min(50, Math.floor(this.maxCalls / 4)));
+    const base = this.maxCalls > 0 ? Math.floor(this.maxCalls / 4) : 50;
+    const pruneEvery = Math.max(1, Math.min(50, base));
     if (this.insertCount % pruneEvery === 0) {
-      this.pruneStmt.run(Math.max(0, this.maxCalls - 1));
+      this.pruneExpired();
     }
   }
+}
+
+function normalizeDays(value: number | undefined, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(3650, Math.floor(value)));
 }
 
 function serializeArgs(args: Record<string, unknown> | undefined): string {

@@ -91,7 +91,15 @@ export async function createServer(
     : undefined;
 
   const activityStore = config.activity.enabled || config.ui.enabled
-    ? new ActivityStore(config.stateDir, config.activity.maxCalls, config.activity.eventBufferSize)
+    ? new ActivityStore(
+        config.stateDir,
+        config.activity.maxCalls,
+        config.activity.eventBufferSize,
+        {
+          storageRetentionDays: config.activity.storageRetentionDays,
+          clientWindowDays: config.activity.clientWindowDays,
+        },
+      )
     : undefined;
 
   const discoveredSkills = discoverLocalSkills(config.skills);
