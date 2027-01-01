@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import express, { type Request, type Response, type Router } from "express";
 import type { ActivityEvent, ActivityStore } from "./activity-store.js";
 import { DeviceAuthManager } from "./device-auth.js";
@@ -183,8 +184,11 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     const parsedDays = typeof req.query.days === "string" && /^\d+$/.test(req.query.days.trim())
       ? Number.parseInt(req.query.days.trim(), 10)
       : undefined;
+    const parsedLimit = typeof req.query.limit === "string" && /^\d+$/.test(req.query.limit.trim())
+      ? Math.max(1, Math.min(150, Number.parseInt(req.query.limit.trim(), 10)))
+      : 150;
     const windowOpts = { windowDays: parsedDays, includeAll };
-    res.json({
+    const payload = {
       activeSessions: activeMcpSessions(),
       latestEventId: activity.latestEventId(),
       retention: activity.getRetentionConfig(),
@@ -194,10 +198,22 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
         mcpSessionId: sessionFilter,
         threadKey: threadFilter,
         turnHash: turnFilter,
-        limit: 150,
+        limit: parsedLimit,
         ...windowOpts,
       }),
-    });
+    };
+    const jsonBuf = Buffer.from(JSON.stringify(payload), "utf8");
+    const acceptEnc = req.header("accept-encoding") ?? "";
+    if (acceptEnc.includes("gzip") && jsonBuf.length > 1024) {
+      const gz = gzipSync(jsonBuf, { level: 6 });
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Vary", "Accept-Encoding");
+      res.status(200).send(gz);
+      return;
+    }
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.status(200).send(jsonBuf);
   });
 
   router.post("/api/bindings", (req, res) => {

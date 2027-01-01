@@ -322,6 +322,7 @@ class OverlayViewBuilder(private val context: Context) {
 
             for ((idx, call) in visibleCalls.withIndex()) {
                 val isTop = idx == 0
+                val seqNum = visibleCalls.size - idx
                 val elapsed = if (call.status == CallStatus.RUNNING) {
                     liveElapsedMs[call.id] ?: call.durationMs
                 } else {
@@ -330,6 +331,7 @@ class OverlayViewBuilder(private val context: Context) {
                 body.addView(
                     buildLiveExecutionRow(
                         call = call,
+                        seqNum = seqNum,
                         isLatest = isTop,
                         expanded = expandedCallId == call.id,
                         elapsedMs = elapsed,
@@ -359,6 +361,7 @@ class OverlayViewBuilder(private val context: Context) {
 
     private fun buildLiveExecutionRow(
         call: ActivityCallRecord,
+        seqNum: Int,
         isLatest: Boolean,
         expanded: Boolean,
         elapsedMs: Long,
@@ -406,7 +409,7 @@ class OverlayViewBuilder(private val context: Context) {
             setPadding(dp(10), dp(8), dp(10), dp(8))
             setOnClickListener { onClick() }
 
-            // Compact tool title + live elapsed time
+            // Compact tool title + 2-line right-aligned metrics (duration / tok/s)
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -419,6 +422,15 @@ class OverlayViewBuilder(private val context: Context) {
                 })
 
                 addView(TextView(context).apply {
+                    text = "#$seqNum"
+                    setTextColor(p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    typeface = Typeface.MONOSPACE
+                    fontFeatureSettings = "tnum"
+                    setPadding(dp(5), 0, 0, 0)
+                })
+
+                addView(TextView(context).apply {
                     text = call.tool
                     setTextColor(p.text)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -427,18 +439,16 @@ class OverlayViewBuilder(private val context: Context) {
                     ellipsize = TextUtils.TruncateAt.END
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                         marginStart = dp(6)
-                        marginEnd = dp(6)
+                        marginEnd = dp(8)
                     }
                 })
 
-                addView(TextView(context).apply {
-                    val tokSuffix = call.toksPerSec?.takeIf { it > 0.1 }?.let { " · ${formatToksPerSec(it)}" } ?: ""
-                    text = "${SessionClusterer.formatDuration(elapsedMs)}$tokSuffix"
-                    setTextColor(if (isRunning) p.accent else p.muted)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                    typeface = Typeface.MONOSPACE
-                    fontFeatureSettings = "tnum"
-                })
+                addView(buildMetricsColumn(
+                    durationText = SessionClusterer.formatDuration(elapsedMs),
+                    toksPerSec = call.toksPerSec,
+                    isRunning = isRunning,
+                    p = p,
+                ))
             })
 
             // Streaming args & output block (only rendered when non-empty and non-redundant)
@@ -804,16 +814,19 @@ class OverlayViewBuilder(private val context: Context) {
                         ellipsize = TextUtils.TruncateAt.END
                         setPadding(dp(4), dp(8), dp(4), dp(4))
                     })
-                    for (call in groupCalls) {
+                    for ((idx, call) in groupCalls.withIndex()) {
+                        val seqNum = groupCalls.size - idx
                         listContainer.addView(
-                            buildCallCard(call, expandedCallId == call.id, p) { onToggleCall(call.id) },
+                            buildCallCard(call, expandedCallId == call.id, p, seqNum = seqNum) { onToggleCall(call.id) },
                         )
                     }
                 }
             } else {
-                for (call in visibleCalls.take(30)) {
+                val shown = visibleCalls.take(30)
+                for ((idx, call) in shown.withIndex()) {
+                    val seqNum = if (scope == TraceScope.THIS_TURN) shown.size - idx else null
                     listContainer.addView(
-                        buildCallCard(call, expandedCallId == call.id, p) { onToggleCall(call.id) },
+                        buildCallCard(call, expandedCallId == call.id, p, seqNum = seqNum) { onToggleCall(call.id) },
                     )
                 }
             }
@@ -885,10 +898,40 @@ class OverlayViewBuilder(private val context: Context) {
             setOnClickListener { onClick() }
         }
 
+    private fun buildMetricsColumn(
+        durationText: String,
+        toksPerSec: Double?,
+        isRunning: Boolean,
+        p: OverlayPalette,
+    ): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.END
+        addView(TextView(context).apply {
+            text = durationText
+            setTextColor(if (isRunning) p.accent else p.muted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.MONOSPACE
+            fontFeatureSettings = "tnum"
+            gravity = Gravity.END
+        })
+        val speed = toksPerSec?.takeIf { it > 0.1 }
+        if (speed != null) {
+            addView(TextView(context).apply {
+                text = formatToksPerSec(speed)
+                setTextColor(p.muted)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                typeface = Typeface.MONOSPACE
+                fontFeatureSettings = "tnum"
+                gravity = Gravity.END
+            })
+        }
+    }
+
     private fun buildCallCard(
         call: ActivityCallRecord,
         expanded: Boolean,
         p: OverlayPalette,
+        seqNum: Int? = null,
         onClick: () -> Unit,
     ): LinearLayout {
         val borderColor = when (call.status) {
@@ -916,6 +959,17 @@ class OverlayViewBuilder(private val context: Context) {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(10), dp(8), dp(10), dp(8))
                 setOnClickListener { onClick() }
+
+                if (seqNum != null) {
+                    addView(TextView(context).apply {
+                        text = "#$seqNum"
+                        setTextColor(p.muted)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                        typeface = Typeface.MONOSPACE
+                        fontFeatureSettings = "tnum"
+                        setPadding(0, 0, dp(6), 0)
+                    })
+                }
 
                 addView(TextView(context).apply {
                     text = badgeText
@@ -953,13 +1007,13 @@ class OverlayViewBuilder(private val context: Context) {
                     }
                 })
 
-                addView(TextView(context).apply {
-                    val durText = if (call.status == CallStatus.RUNNING) "running" else SessionClusterer.formatDuration(call.durationMs)
-                    val tokSuffix = call.toksPerSec?.takeIf { it > 0.1 }?.let { " · ${formatToksPerSec(it)}" } ?: ""
-                    text = "$durText$tokSuffix"
-                    setTextColor(p.muted)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                })
+                val durText = if (call.status == CallStatus.RUNNING) "running" else SessionClusterer.formatDuration(call.durationMs)
+                addView(buildMetricsColumn(
+                    durationText = durText,
+                    toksPerSec = call.toksPerSec,
+                    isRunning = call.status == CallStatus.RUNNING,
+                    p = p,
+                ))
             })
 
             if (expanded) {

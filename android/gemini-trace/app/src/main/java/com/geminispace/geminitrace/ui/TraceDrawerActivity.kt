@@ -224,7 +224,7 @@ class TraceDrawerActivity : Activity() {
         val lp = FrameLayout.LayoutParams(
             drawerView.layoutParams?.width ?: ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
         )
         drawerUserTouching = false
         rootFrame.removeAllViews()
@@ -235,17 +235,19 @@ class TraceDrawerActivity : Activity() {
             if (M3Motion.animatorsEnabled()) {
                 drawerEnterAnimating = true
                 drawerView.alpha = 0f
-                drawerView.scaleX = 0.96f
-                drawerView.scaleY = 0.96f
+                drawerView.translationY = dp(14).toFloat()
+                drawerView.scaleX = 0.97f
+                drawerView.scaleY = 0.97f
                 drawerView.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
                     override fun onPreDraw(): Boolean {
                         if (drawerView.viewTreeObserver.isAlive) {
                             drawerView.viewTreeObserver.removeOnPreDrawListener(this)
                         }
-                        drawerView.pivotX = drawerView.width.toFloat()
-                        drawerView.pivotY = 0f
+                        drawerView.pivotX = drawerView.width * 0.5f
+                        drawerView.pivotY = drawerView.height.toFloat()
                         drawerView.animate()
                             .alpha(1f)
+                            .translationY(0f)
                             .scaleX(1f)
                             .scaleY(1f)
                             .setDuration(M3Motion.DRAWER_ENTER_MS)

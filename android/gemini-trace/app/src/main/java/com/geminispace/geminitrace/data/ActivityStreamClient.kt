@@ -161,12 +161,12 @@ class ActivityStreamClient(
                 val baseUrl = config.normalizedServerUrl
                 val token = resolveBearerTokenSync(config, forceRefresh = true)
                 try {
-                    fetchCallsSync(baseUrl, token)
+                    fetchCallsSync(baseUrl, token, limit = 20)
                 } catch (e: HttpStatusException) {
                     if (e.code == 401) {
                         clearDeviceSession()
                         val freshToken = resolveBearerTokenSync(config, forceRefresh = true)
-                        fetchCallsSync(baseUrl, freshToken)
+                        fetchCallsSync(baseUrl, freshToken, limit = 20)
                     } else {
                         throw e
                     }
@@ -261,11 +261,11 @@ class ActivityStreamClient(
         }
     }
 
-    private fun fetchCallsSync(baseUrl: String, token: String): ActivitySnapshot {
-        val conn = SmartHttp.openConnection("$baseUrl/web/api/calls").apply {
+    private fun fetchCallsSync(baseUrl: String, token: String, limit: Int = 60): ActivitySnapshot {
+        val conn = SmartHttp.openConnection("$baseUrl/web/api/calls?limit=$limit").apply {
             requestMethod = "GET"
             connectTimeout = 10_000
-            readTimeout = 12_000
+            readTimeout = 30_000
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Accept", "application/json")
         }
