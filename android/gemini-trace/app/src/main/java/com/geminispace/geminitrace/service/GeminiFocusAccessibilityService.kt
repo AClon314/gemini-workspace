@@ -259,11 +259,13 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
             overlayController.setVisible(shouldShow)
             if (shouldShow) {
                 overlayController.updateViewportAnchor(anchor)
-            } else {
-                // Activity may still be inflating after cold start / force-stop; re-check shortly
+            }
+            // App-switch transitions animate Gemini's window bounds; always re-scan after transition settles
+            // so the top-right pill never stays stuck at mid-animation coordinates.
+            if (prevPkg != pkg || !shouldShow) {
                 mainHandler.removeCallbacks(rotationRefreshRunnable)
-                mainHandler.postDelayed(rotationRefreshRunnable, 450L)
-                mainHandler.postDelayed(rotationRefreshRunnable, 1100L)
+                mainHandler.postDelayed(rotationRefreshRunnable, 280L)
+                mainHandler.postDelayed(rotationRefreshRunnable, 680L)
             }
             return
         }

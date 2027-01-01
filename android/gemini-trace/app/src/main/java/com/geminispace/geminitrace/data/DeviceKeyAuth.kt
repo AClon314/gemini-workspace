@@ -141,7 +141,7 @@ object DeviceKeyAuth {
     }
 
     private fun postJsonSync(url: String, jsonBody: String): Pair<Int, String> {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        val conn = SmartHttp.openConnection(url).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 10_000
@@ -149,15 +149,11 @@ object DeviceKeyAuth {
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("Accept", "application/json")
         }
-        try {
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(jsonBody) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            return code to body
-        } finally {
-            conn.disconnect()
-        }
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(jsonBody) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        return code to body
     }
 
     private fun computeKeyId(spkiDer: ByteArray): String {

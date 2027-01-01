@@ -189,7 +189,7 @@ class ActivityStreamClient(
                     }
                     put("bindings", arr)
                 }.toString()
-                val conn = (URL("$baseUrl/web/api/bindings").openConnection() as HttpURLConnection).apply {
+                val conn = SmartHttp.openConnection("$baseUrl/web/api/bindings").apply {
                     requestMethod = "POST"
                     doOutput = true
                     connectTimeout = 8_000
@@ -197,12 +197,10 @@ class ActivityStreamClient(
                     setRequestProperty("Authorization", "Bearer $token")
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 }
-                try {
-                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
-                    conn.responseCode
-                } finally {
-                    conn.disconnect()
-                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                stream?.use { it.readBytes() }
             }
         }
     }
@@ -216,7 +214,7 @@ class ActivityStreamClient(
             val res = runCatching {
                 var token = resolveBearerTokenSync(config)
                 fun doPost(bearer: String): Pair<Int, String> {
-                    val conn = (URL("$baseUrl/web/api/kill-all").openConnection() as HttpURLConnection).apply {
+                    val conn = SmartHttp.openConnection("$baseUrl/web/api/kill-all").apply {
                         requestMethod = "POST"
                         doOutput = true
                         connectTimeout = 8_000
@@ -224,15 +222,11 @@ class ActivityStreamClient(
                         setRequestProperty("Authorization", "Bearer $bearer")
                         setRequestProperty("Content-Type", "application/json; charset=utf-8")
                     }
-                    return try {
-                        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write("{}") }
-                        val code = conn.responseCode
-                        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                        val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                        code to body
-                    } finally {
-                        conn.disconnect()
-                    }
+                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write("{}") }
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    return code to body
                 }
                 var (code, body) = doPost(token)
                 if (code == 401) {
@@ -268,23 +262,20 @@ class ActivityStreamClient(
     }
 
     private fun fetchCallsSync(baseUrl: String, token: String): ActivitySnapshot {
-        val conn = (URL("$baseUrl/web/api/calls").openConnection() as HttpURLConnection).apply {
+        val conn = SmartHttp.openConnection("$baseUrl/web/api/calls").apply {
             requestMethod = "GET"
             connectTimeout = 10_000
             readTimeout = 12_000
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Accept", "application/json")
         }
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw HttpStatusException(code, "HTTP $code ${conn.responseMessage}")
-            }
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            return ActivitySnapshot.fromJson(body)
-        } finally {
-            conn.disconnect()
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            conn.errorStream?.use { it.readBytes() }
+            throw HttpStatusException(code, "HTTP $code ${conn.responseMessage}")
         }
+        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        return ActivitySnapshot.fromJson(body)
     }
 
     private suspend fun openSseSync(
@@ -293,7 +284,7 @@ class ActivityStreamClient(
         lastEventId: Long,
         onFrame: (SseFrame) -> Unit,
     ) {
-        val conn = (URL("$baseUrl/web/api/events").openConnection() as HttpURLConnection).apply {
+        val conn = SmartHttp.openConnection("$baseUrl/web/api/events").apply {
             requestMethod = "GET"
             connectTimeout = 10_000
             readTimeout = 45_000

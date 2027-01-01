@@ -484,6 +484,8 @@ class GeminiNodeTracker {
         if (header == null) return null
         val hRect = Rect().also { header.getBoundsInScreen(it) }
         if (hRect.isEmpty || hRect.width() < 400 || hRect.height() < 80) return null
+        // Reject mid-transition off-screen header bounds during app switch animations
+        if (hRect.top < -20 || hRect.left < -40) return null
 
         val midX = hRect.centerX()
         var leftEdge = hRect.left + (hRect.width() * 0.42f).toInt()
