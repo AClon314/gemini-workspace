@@ -51,6 +51,8 @@
   "android.mode.back_to_one_click": "返回一键模式",
   "android.action.start": "一键启动",
   "android.action.starting": "正在启动…",
+  "android.action.launching_gemini": "连接成功，正在自动打开 Gemini…",
+  "android.action.gemini_not_found": "未在设备上找到 Gemini 应用。",
   "android.log.title": "运行日志",
   "android.log.copy_all": "一键复制全部",
   "android.log.copied": "已复制全部日志到剪贴板。",

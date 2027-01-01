@@ -51,6 +51,8 @@
   "android.mode.back_to_one_click": "Back to One-Click Mode",
   "android.action.start": "Start Gemini Trace",
   "android.action.starting": "Starting...",
+  "android.action.launching_gemini": "Opening Gemini...",
+  "android.action.gemini_not_found": "Gemini app not found on device.",
   "android.log.title": "Startup Log",
   "android.log.copy_all": "Copy All",
   "android.log.copied": "Copied all logs to clipboard.",

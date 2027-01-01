@@ -568,26 +568,39 @@ class MainActivity : Activity() {
                 val modeLabel = I18n.t("auth.mode.device_key")
                 appendLog(I18n.t("auth.test.testing", "url" to cfg.normalizedServerUrl, "mode" to modeLabel))
                 val result = tester.testConnection(cfg)
-                appendLog(
-                    result.fold(
-                        onSuccess = { snap ->
+                result.fold(
+                    onSuccess = { snap ->
+                        appendLog(
                             I18n.t(
                                 "auth.test.connected",
                                 "mode" to modeLabel,
                                 "sessions" to snap.activeSessions,
                                 "calls" to snap.calls.size,
-                            )
-                        },
-                        onFailure = { err ->
-                            I18n.t("auth.test.failed", "error" to (err.message ?: ""))
-                        },
-                    ),
+                            ),
+                        )
+                        launchGeminiApp()
+                    },
+                    onFailure = { err ->
+                        appendLog(I18n.t("auth.test.failed", "error" to (err.message ?: "")))
+                    },
                 )
             } finally {
                 startBigBtn.isEnabled = true
                 startBigBtn.text = I18n.t("android.action.start")
                 refreshStatus()
             }
+        }
+    }
+
+    private fun launchGeminiApp() {
+        val intent = packageManager.getLaunchIntentForPackage(GEMINI_LAUNCHER_PACKAGE)
+            ?: packageManager.getLaunchIntentForPackage(GOOGLE_APP_PACKAGE)
+        if (intent != null) {
+            appendLog(I18n.t("android.action.launching_gemini"))
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+        } else {
+            appendLog(I18n.t("android.action.gemini_not_found"))
         }
     }
 
@@ -626,5 +639,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val STATE_ADVANCED_MODE = "advanced_mode"
+        private const val GEMINI_LAUNCHER_PACKAGE = "com.google.android.apps.bard"
+        private const val GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox"
     }
 }

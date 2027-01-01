@@ -197,7 +197,6 @@ class OverlayViewBuilder(private val context: Context) {
         cursorVisible: Boolean,
         onToggleCall: (Long) -> Unit,
         onOpenFullDrawer: () -> Unit,
-        onMinimize: () -> Unit,
     ): LinearLayout {
         val p = OverlayPalette.forContext(context)
         // Strictly scope live execution canvas to THIS single turn only (never mix earlier turns)
@@ -255,18 +254,6 @@ class OverlayViewBuilder(private val context: Context) {
                     background = roundedBg(p.accentSoft, null, 12)
                     setPadding(dp(9), dp(3), dp(9), dp(3))
                     setOnClickListener { onOpenFullDrawer() }
-                })
-
-                addView(TextView(context).apply {
-                    text = "▾"
-                    gravity = Gravity.CENTER
-                    minimumWidth = dp(48)
-                    minimumHeight = dp(48)
-                    setTextColor(p.text)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-                    background = roundedBg(p.tonal, null, 24)
-                    layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(6) }
-                    setOnClickListener { onMinimize() }
                 })
             })
 
