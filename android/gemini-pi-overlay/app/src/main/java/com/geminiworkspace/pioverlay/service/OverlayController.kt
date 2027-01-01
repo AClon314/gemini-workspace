@@ -151,6 +151,15 @@ class OverlayController(
             // New streaming turn started -> re-enable inline live canvas automatically
             liveCanvasMinimizedForTurn = false
         }
+        val prevThreadKey = lastAnchor?.activeThreadKey
+        val nextThreadKey = anchor?.activeThreadKey
+        if (nextThreadKey != prevThreadKey && nextThreadKey != null) {
+            expandedCallId = null
+            liveCanvasMinimizedForTurn = false
+            streamingBaselineCallId = lastState.calls
+                .filter { it.status != CallStatus.RUNNING }
+                .maxOfOrNull { it.id } ?: 0L
+        }
         wasStreaming = streamingNow
         lastAnchor = anchor
 
@@ -527,21 +536,39 @@ class OverlayController(
             }
             else -> {
                 val turnHash = lastAnchor?.activeTurnHash
-                val turnCount = if (turnHash != null) {
-                    lastState.calls.count { it.binding?.turnHash == turnHash }
+                val threadKey = lastAnchor?.activeThreadKey
+                val hasActiveScope = threadKey != null || turnHash != null
+                val turnCalls = if (turnHash != null) {
+                    lastState.calls.filter { it.binding?.turnHash == turnHash }
                 } else {
-                    0
+                    emptyList()
+                }
+                val threadCalls = if (threadKey != null) {
+                    lastState.calls.filter { it.binding?.threadKey == threadKey }
+                } else {
+                    emptyList()
+                }
+                val scopedRunningCount = when {
+                    lastAnchor?.isStreaming == true -> lastState.calls.count {
+                        it.status == CallStatus.RUNNING &&
+                            ((turnHash != null && it.binding?.turnHash == turnHash) || it.id > streamingBaselineCallId)
+                    }
+                    turnCalls.isNotEmpty() -> turnCalls.count { it.status == CallStatus.RUNNING }
+                    threadCalls.isNotEmpty() -> threadCalls.count { it.status == CallStatus.RUNNING }
+                    else -> 0
                 }
                 builder.buildPill(
                     state = lastState,
                     cluster = cluster,
                     maxWidthPx = lastPillMaxWidthPx,
-                    turnCallCount = turnCount,
+                    turnCallCount = turnCalls.size,
+                    threadCallCount = threadCalls.size,
+                    scopedRunningCount = scopedRunningCount,
+                    hasActiveScope = hasActiveScope,
                     onToggleExpand = {
                         selectedScope = when {
-                            turnCount > 0 -> TraceScope.THIS_TURN
-                            lastAnchor?.activeThreadKey != null &&
-                                lastState.calls.any { it.binding?.threadKey == lastAnchor?.activeThreadKey } -> TraceScope.THIS_THREAD
+                            turnCalls.isNotEmpty() || lastAnchor?.isStreaming == true -> TraceScope.THIS_TURN
+                            threadKey != null -> TraceScope.THIS_THREAD
                             else -> TraceScope.ALL
                         }
                         expanded = true

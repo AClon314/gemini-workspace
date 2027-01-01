@@ -246,7 +246,7 @@ class MainActivity : Activity() {
                     val result = tester.testConnection(next)
                     statusBanner.text = result.fold(
                         onSuccess = { snap ->
-                            "Connected · ${snap.activeSessions} live session(s), ${snap.calls.size} recent call(s)"
+                            "已连接 · ${snap.activeSessions} 个活跃通道 · ${snap.calls.size} 条记录"
                         },
                         onFailure = { err ->
                             "Connection failed: ${err.message}"

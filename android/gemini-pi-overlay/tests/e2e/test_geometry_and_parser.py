@@ -145,3 +145,80 @@ def test_viewport_clipping_and_snap_tolerance() -> None:
     target = Rect(560, 1820, 890, 1890)
     snapped = Rect(562, 1821, 891, 1890)
     assert target.distance_to(snapped) <= 4
+
+
+def _format_pill_label(
+    conn: str,
+    compact: bool,
+    running: int,
+    turn_calls: int,
+    thread_calls: int,
+    has_active_scope: bool,
+    global_calls: int,
+) -> str:
+    if conn == "UNAUTHORIZED":
+        return "鉴权" if compact else "Pi · 待鉴权"
+    if conn == "ERROR":
+        return "离线" if compact else "Pi · 离线"
+    if conn in {"CONNECTING", "RECONNECTING"}:
+        return "连接…" if compact else "Pi · 连接中…"
+    if running > 0:
+        return f"⚡{running}" if compact else f"执行中 · {running} 条"
+    if turn_calls > 0:
+        return f"{turn_calls} 条" if compact else f"本轮 · {turn_calls} 条"
+    if thread_calls > 0:
+        return f"{thread_calls} 条" if compact else f"本会话 · {thread_calls} 条"
+    if has_active_scope:
+        return "Pi" if compact else "Pi · 就绪"
+    if global_calls > 0:
+        return f"{global_calls} 条" if compact else f"Pi · {global_calls} 条"
+    return "Pi" if compact else "Pi · 就绪"
+
+
+def test_unified_pill_copy_never_leaks_global_sessions_in_new_chat() -> None:
+    label = _format_pill_label(
+        conn="CONNECTED",
+        compact=False,
+        running=0,
+        turn_calls=0,
+        thread_calls=0,
+        has_active_scope=True,
+        global_calls=42,
+    )
+    assert label == "Pi · 就绪"
+    assert "session" not in label.lower()
+    assert "42" not in label
+
+
+def test_two_turn_new_thread_lifecycle_isolation() -> None:
+    # Phase 0: Pre-existing calls from an older thread
+    calls = [
+        {"id": 10, "status": "DONE", "binding": {"thread_key": "old_t", "turn_hash": "old_h1"}},
+        {"id": 11, "status": "DONE", "binding": {"thread_key": "old_t", "turn_hash": "old_h2"}},
+    ]
+    # Phase 1: Start new task/thread -> clean baseline & no bleed
+    baseline_t1 = max(c["id"] for c in calls if c["status"] != "RUNNING")
+    assert filter_active_turn_calls(calls, active_turn_hash="new_h1", streaming_baseline_call_id=baseline_t1) == []
+
+    # Phase 2: Turn 1 streaming -> only Turn 1 call shows
+    calls.append({"id": 12, "status": "RUNNING", "binding": {"thread_key": "new_t", "turn_hash": "new_h1"}})
+    t1_live = filter_active_turn_calls(calls, active_turn_hash="new_h1", streaming_baseline_call_id=baseline_t1)
+    assert [c["id"] for c in t1_live] == [12]
+
+    # Phase 3: Turn 1 finished -> bound to new_t / new_h1
+    calls[-1]["status"] = "DONE"
+    t1_done = [c for c in calls if (c.get("binding") or {}).get("turn_hash") == "new_h1"]
+    assert [c["id"] for c in t1_done] == [12]
+
+    # Phase 4: Turn 2 in SAME thread -> isolates from Turn 1, thread scope aggregates 12 + 13
+    baseline_t2 = max(c["id"] for c in calls if c["status"] != "RUNNING")
+    assert baseline_t2 == 12
+    assert filter_active_turn_calls(calls, active_turn_hash="new_h2", streaming_baseline_call_id=baseline_t2) == []
+
+    calls.append({"id": 13, "status": "RUNNING", "binding": {"thread_key": "new_t", "turn_hash": "new_h2"}})
+    t2_live = filter_active_turn_calls(calls, active_turn_hash="new_h2", streaming_baseline_call_id=baseline_t2)
+    assert [c["id"] for c in t2_live] == [13]
+
+    calls[-1]["status"] = "DONE"
+    thread_calls = [c for c in calls if (c.get("binding") or {}).get("thread_key") == "new_t"]
+    assert [c["id"] for c in thread_calls] == [12, 13]

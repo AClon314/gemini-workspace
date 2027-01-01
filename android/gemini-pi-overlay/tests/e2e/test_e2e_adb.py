@@ -263,3 +263,83 @@ def test_ec02_dark_light_mode_toggle_stability(adb: AdbClient, overlay_package: 
         assert light_win is not None and light_win.is_showing, f"Light mode overlay missing: {light_win}"
     finally:
         adb.set_night_mode(False)
+
+
+def _wait_streaming_state(adb: AdbClient, expected: bool, timeout_s: float = 20.0) -> list:
+    deadline = time.monotonic() + timeout_s
+    nodes = _dump_nodes(adb)
+    while time.monotonic() < deadline:
+        nodes = _dump_nodes(adb)
+        if is_streaming(nodes) == expected:
+            return nodes
+        time.sleep(0.5)
+    return nodes
+
+
+def _send_prompt(adb: AdbClient, prompt_text: str) -> None:
+    nodes = _dump_nodes(adb)
+    footer = find_first_by_id(nodes, IDS["chat_footer"])
+    assert footer is not None, "Composer footer not visible for prompt input"
+    adb.tap(int(footer.bounds.center_x), int(footer.bounds.center_y))
+    time.sleep(0.5)
+    safe_text = prompt_text.replace(" ", "%s")
+    adb.shell("input", "text", safe_text)
+    time.sleep(0.3)
+    adb.shell("input", "keyevent", "66")  # KEYCODE_ENTER
+
+
+@pytest.mark.device
+@pytest.mark.api
+@pytest.mark.interactive
+def test_tc10_full_two_turn_new_thread_lifecycle(
+    adb: AdbClient,
+    api_client: WorkspaceApiClient,
+    overlay_package: str,
+) -> None:
+    """TC-10: Pre-check -> New chat -> Turn 1 streaming/done -> Turn 2 in same thread."""
+    # Phase 0: Pre-state baseline
+    pre_calls = api_client.get_calls().get("calls", [])
+    baseline_0 = max((c["id"] for c in pre_calls if isinstance(c.get("id"), int)), default=0)
+
+    # Phase 1: Start a NEW conversation and assert clean isolation
+    adb.launch_package(GEMINI_LAUNCHER_PACKAGE)
+    time.sleep(1.5)
+    pre_win = _overlay_win(adb, overlay_package)
+    if pre_win is not None and pre_win.is_showing:
+        assert pre_win.frame is not None and pre_win.frame.is_valid
+
+    # Phase 2: Send Turn 1 and assert streaming state isolates from baseline_0
+    _send_prompt(adb, "e2e_turn1_ping")
+    streaming_nodes_1 = _wait_streaming_state(adb, expected=True, timeout_s=15.0)
+    assert is_streaming(streaming_nodes_1), "Expected Turn 1 to enter streaming state"
+    t1_live_calls = filter_active_turn_calls(
+        api_client.get_calls().get("calls", []),
+        active_turn_hash=None,
+        streaming_baseline_call_id=baseline_0,
+    )
+    assert all(
+        c["id"] > baseline_0 or c.get("status") == "RUNNING" for c in t1_live_calls
+    ), "Turn 1 live calls leaked pre-existing history"
+
+    # Phase 3: Wait for Turn 1 completion and assert streaming ended cleanly
+    done_nodes_1 = _wait_streaming_state(adb, expected=False, timeout_s=45.0)
+    assert not is_streaming(done_nodes_1), "Turn 1 did not finish streaming within timeout"
+    after_t1_calls = api_client.get_calls().get("calls", [])
+    baseline_1 = max((c["id"] for c in after_t1_calls if isinstance(c.get("id"), int)), default=baseline_0)
+
+    # Phase 4: Send Turn 2 in the SAME conversation and assert Turn 2 isolation
+    _send_prompt(adb, "e2e_turn2_followup")
+    streaming_nodes_2 = _wait_streaming_state(adb, expected=True, timeout_s=15.0)
+    assert is_streaming(streaming_nodes_2), "Expected Turn 2 to enter streaming state"
+    t2_live_calls = filter_active_turn_calls(
+        api_client.get_calls().get("calls", []),
+        active_turn_hash=None,
+        streaming_baseline_call_id=baseline_1,
+    )
+    assert all(
+        c["id"] > baseline_1 or c.get("status") == "RUNNING" for c in t2_live_calls
+    ), "Turn 2 live calls leaked Turn 1 calls"
+
+    # Phase 5: Wait for Turn 2 completion
+    done_nodes_2 = _wait_streaming_state(adb, expected=False, timeout_s=45.0)
+    assert not is_streaming(done_nodes_2), "Turn 2 did not finish streaming within timeout"

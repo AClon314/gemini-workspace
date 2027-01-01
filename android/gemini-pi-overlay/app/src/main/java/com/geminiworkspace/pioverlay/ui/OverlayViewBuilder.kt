@@ -120,32 +120,38 @@ class OverlayViewBuilder(private val context: Context) {
         cluster: ClusterView,
         maxWidthPx: Int? = null,
         turnCallCount: Int = 0,
+        threadCallCount: Int = 0,
+        scopedRunningCount: Int = 0,
+        hasActiveScope: Boolean = false,
         onToggleExpand: () -> Unit,
     ): LinearLayout {
         val p = OverlayPalette.forContext(context)
+        val runningForDot = if (hasActiveScope) scopedRunningCount else cluster.runningCallCount
         val dotColor = when {
-            cluster.runningCallCount > 0 -> p.accent
+            runningForDot > 0 -> p.accent
             state.connectionState == ConnectionState.CONNECTED -> p.ok
             state.connectionState == ConnectionState.CONNECTING || state.connectionState == ConnectionState.RECONNECTING -> p.warn
             else -> p.err
         }
 
-        val latest = state.calls.firstOrNull()
         val compact = maxWidthPx != null && maxWidthPx < dp(120)
+        val running = if (hasActiveScope) scopedRunningCount else cluster.runningCallCount
         val label = when {
-            state.connectionState == ConnectionState.UNAUTHORIZED -> if (compact) "Auth" else "Pi · Token needed"
-            state.connectionState == ConnectionState.ERROR -> if (compact) "Offline" else "Pi · Offline"
+            state.connectionState == ConnectionState.UNAUTHORIZED -> if (compact) "鉴权" else "Pi · 待鉴权"
+            state.connectionState == ConnectionState.ERROR -> if (compact) "离线" else "Pi · 离线"
             state.connectionState == ConnectionState.RECONNECTING || state.connectionState == ConnectionState.CONNECTING ->
-                if (compact) "Sync…" else "Pi · Connecting…"
-            cluster.runningCallCount > 0 ->
-                if (compact) "${cluster.runningCallCount}⚡" else "${cluster.runningCallCount} run · ${latest?.tool ?: "MCP"}"
+                if (compact) "连接…" else "Pi · 连接中…"
+            running > 0 ->
+                if (compact) "⚡$running" else "执行中 · $running 条"
             turnCallCount > 0 ->
-                if (compact) "$turnCallCount cmd" else "Turn · $turnCallCount cmds"
-            cluster.lanes.size > 1 ->
-                if (compact) "${cluster.lanes.size} ses" else "${cluster.lanes.size} sessions · ${latest?.tool ?: "idle"}"
-            latest != null ->
-                if (compact) latest.tool else "${latest.tool} · ${SessionClusterer.formatDuration(latest.durationMs)}"
-            else -> if (compact) "Pi Live" else "Pi Mode · Live"
+                if (compact) "$turnCallCount 条" else "本轮 · $turnCallCount 条"
+            threadCallCount > 0 ->
+                if (compact) "$threadCallCount 条" else "本会话 · $threadCallCount 条"
+            hasActiveScope ->
+                if (compact) "Pi" else "Pi · 就绪"
+            state.calls.isNotEmpty() ->
+                if (compact) "${state.calls.size} 条" else "Pi · ${state.calls.size} 条"
+            else -> if (compact) "Pi" else "Pi · 就绪"
         }
 
         val textMaxWidth = if (maxWidthPx != null) {
@@ -476,7 +482,7 @@ class OverlayViewBuilder(private val context: Context) {
             })
 
             addView(TextView(context).apply {
-                text = "$badge cmds ›"
+                text = "$badge 条 ›"
                 setTextColor(p.accentText)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -523,7 +529,7 @@ class OverlayViewBuilder(private val context: Context) {
                 setPadding(dp(14), dp(11), dp(10), dp(11))
 
                 addView(TextView(context).apply {
-                    text = "Pi Mode Trace"
+                    text = "Pi Trace"
                     setTextColor(p.text)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
