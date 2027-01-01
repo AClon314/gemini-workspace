@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import express, { type Request, type Response, type Router } from "express";
 import type { ActivityEvent, ActivityStore } from "./activity-store.js";
+import { DeviceAuthManager } from "./device-auth.js";
 
 export const WORKSPACE_WEB_PATH = "/web";
 const SESSION_COOKIE = "gemini_workspace_web_session";
@@ -11,6 +12,7 @@ const MAX_FAILED_LOGINS = 10;
 export interface ActivityWebOptions {
   ownerToken: string;
   activityReadToken?: string;
+  authorizedDevicesPath?: string;
   allowedOrigins?: string[];
   sseHeartbeatMs?: number;
   activity: ActivityStore;
@@ -21,12 +23,14 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
   const {
     ownerToken,
     activityReadToken,
+    authorizedDevicesPath,
     allowedOrigins = [],
     sseHeartbeatMs = 15_000,
     activity,
     activeMcpSessions,
   } = options;
   const router = express.Router();
+  const deviceAuth = new DeviceAuthManager(authorizedDevicesPath);
   const webSessions = new Map<string, number>();
   const failedTimestamps: number[] = [];
   const allowedOriginSet = new Set(
@@ -56,12 +60,16 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
   };
 
   const isReadTokenAuthenticated = (req: Request): boolean => {
-    if (!activityReadToken) return false;
     const authHeader = req.header("authorization");
     if (!authHeader) return false;
     const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
     if (!match) return false;
-    return safeEquals(match[1]!.trim(), activityReadToken);
+    const bearer = match[1]!.trim();
+    if (deviceAuth.validateSessionToken(bearer)) {
+      return true;
+    }
+    if (!activityReadToken) return false;
+    return safeEquals(bearer, activityReadToken);
   };
 
   const checkApiOrigin = (req: Request, res: Response): boolean => {
@@ -137,6 +145,44 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
   router.options(["/api/calls", "/api/events", "/api/bindings"], (req, res) => {
     if (!checkApiOrigin(req, res)) return;
     res.status(204).end();
+  });
+
+  router.post("/api/auth/challenge", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    const keyId = String((req.body as { keyId?: unknown } | undefined)?.keyId ?? "").trim();
+    if (!keyId) {
+      res.status(400).json({ error: "Missing keyId" });
+      return;
+    }
+    const ch = deviceAuth.createChallenge(keyId);
+    if (!ch) {
+      res.status(403).json({ error: "Device public key not authorized", keyId });
+      return;
+    }
+    res.json(ch);
+  });
+
+  router.post("/api/auth/verify", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    const body = (req.body ?? {}) as { challengeId?: unknown; keyId?: unknown; signature?: unknown };
+    const challengeId = String(body.challengeId ?? "").trim();
+    const keyId = String(body.keyId ?? "").trim();
+    const signature = String(body.signature ?? "").trim();
+    if (!challengeId || !keyId || !signature) {
+      res.status(400).json({ error: "Missing challengeId, keyId, or signature" });
+      return;
+    }
+    const sess = deviceAuth.verifyChallenge(challengeId, keyId, signature);
+    if (!sess) {
+      res.status(401).json({ error: "Invalid or expired challenge signature" });
+      return;
+    }
+    res.json({
+      token: sess.token,
+      expiresAt: sess.expiresAt,
+      keyId: sess.keyId,
+      label: sess.label,
+    });
   });
 
   router.get("/api/calls", (req, res) => {

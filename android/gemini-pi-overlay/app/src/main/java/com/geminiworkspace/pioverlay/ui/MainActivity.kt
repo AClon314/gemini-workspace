@@ -2,6 +2,9 @@ package com.geminiworkspace.pioverlay.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -20,6 +23,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.geminiworkspace.pioverlay.data.ActivityStreamClient
 import com.geminiworkspace.pioverlay.data.ConfigStore
+import com.geminiworkspace.pioverlay.data.DeviceKeyAuth
 import com.geminiworkspace.pioverlay.data.PiOverlayConfig
 import com.geminiworkspace.pioverlay.service.GeminiFocusAccessibilityService
 import com.geminiworkspace.pioverlay.service.PiOverlayService
@@ -189,16 +193,50 @@ class MainActivity : Activity() {
         }
         root.addView(serverUrlInput)
 
+        // SSH-style Device Public Key Auth section
+        val deviceIdentity = runCatching { DeviceKeyAuth.getOrCreateIdentity() }.getOrNull()
         root.addView(TextView(this).apply {
-            text = "Read-Only Activity Token (activityReadToken)"
+            text = "设备公钥认证 (推荐 · 类似 SSH)"
+            setTextColor(p.text)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(0, dp(10), 0, dp(4))
+        })
+
+        val keyInfoView = TextView(this).apply {
+            text = if (deviceIdentity != null) {
+                "Key ID: ${deviceIdentity.keyId} (ECDSA P-256 · AndroidKeyStore)\n留空下方 Token 即自动使用本机公钥免密连接"
+            } else {
+                "Keystore 初始化失败，请回退使用下方 Token"
+            }
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.MONOSPACE
+            setTextColor(p.muted)
+            background = helper.roundedBg(p.codeBg, p.border, 10)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        root.addView(keyInfoView)
+
+        root.addView(Button(this).apply {
+            text = "复制设备公钥 (PEM)"
+            isEnabled = deviceIdentity != null
+            setOnClickListener {
+                val id = deviceIdentity ?: return@setOnClickListener
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Gemini Trace Public Key", id.publicKeyPem))
+                statusBanner.text = "已复制公钥 (Key ID: ${id.keyId})，添加到 ~/.gemini-workspace/authorized_devices.json 即可"
+            }
+        })
+
+        root.addView(TextView(this).apply {
+            text = "Read-Only Activity Token (可选 · 仅用于旧版兼容)"
             setTextColor(p.muted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, dp(10), 0, dp(4))
+            setPadding(0, dp(8), 0, dp(4))
         })
 
         readTokenInput = EditText(this).apply {
             setText(cfg.readToken)
-            hint = "Bearer token from auth.json"
+            hint = "留空以使用设备公钥认证"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setSingleLine(true)
         }
@@ -237,16 +275,13 @@ class MainActivity : Activity() {
                 val next = readFormConfig()
                 configStore.save(next)
                 GeminiFocusAccessibilityService.notifyConfigChanged()
-                if (next.readToken.isBlank()) {
-                    statusBanner.text = "Saved. Enter activityReadToken to connect."
-                    return@setOnClickListener
-                }
-                statusBanner.text = "Testing ${next.normalizedServerUrl}…"
+                val authLabel = if (next.readToken.isBlank()) "设备公钥" else "Bearer Token"
+                statusBanner.text = "Testing ${next.normalizedServerUrl} ($authLabel)…"
                 uiScope.launch {
                     val result = tester.testConnection(next)
                     statusBanner.text = result.fold(
                         onSuccess = { snap ->
-                            "已连接 · ${snap.activeSessions} 个活跃通道 · ${snap.calls.size} 条记录"
+                            "已连接 ($authLabel) · ${snap.activeSessions} 个活跃通道 · ${snap.calls.size} 条记录"
                         },
                         onFailure = { err ->
                             "Connection failed: ${err.message}"

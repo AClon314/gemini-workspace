@@ -43,19 +43,35 @@ class ActivityStreamClient(
     @Volatile
     private var currentConn: HttpURLConnection? = null
 
+    @Volatile
+    private var cachedDeviceSession: DeviceSessionToken? = null
+    @Volatile
+    private var cachedDeviceBaseUrl: String? = null
+
+    private fun clearDeviceSession() {
+        cachedDeviceSession = null
+        cachedDeviceBaseUrl = null
+    }
+
+    private fun resolveBearerTokenSync(config: PiOverlayConfig, forceRefresh: Boolean = false): Pair<String, Boolean> {
+        val manual = config.readToken.trim()
+        if (manual.isNotEmpty()) {
+            return manual to false
+        }
+        val baseUrl = config.normalizedServerUrl
+        val now = System.currentTimeMillis()
+        val existing = cachedDeviceSession
+        if (!forceRefresh && existing != null && cachedDeviceBaseUrl == baseUrl && existing.expiresAtMs - now > 60_000L) {
+            return existing.token to true
+        }
+        val session = DeviceKeyAuth.authenticateSync(baseUrl)
+        cachedDeviceSession = session
+        cachedDeviceBaseUrl = baseUrl
+        return session.token to true
+    }
+
     fun start(config: PiOverlayConfig) {
         stop()
-        val token = config.readToken.trim()
-        if (token.isEmpty()) {
-            _state.update {
-                it.copy(
-                    connectionState = ConnectionState.UNAUTHORIZED,
-                    lastError = "Set read-only activityReadToken in app settings.",
-                )
-            }
-            return
-        }
-
         val baseUrl = config.normalizedServerUrl
         streamJob = scope.launch(Dispatchers.IO) {
             var attempt = 0
@@ -68,15 +84,39 @@ class ActivityStreamClient(
                 }
 
                 try {
-                    val snapshot = fetchCallsSync(baseUrl, token)
+                    val (token, isDeviceAuth) = resolveBearerTokenSync(config)
+                    val snapshot = try {
+                        fetchCallsSync(baseUrl, token)
+                    } catch (e: HttpStatusException) {
+                        if (isDeviceAuth && e.code == 401) {
+                            clearDeviceSession()
+                            val (freshToken, _) = resolveBearerTokenSync(config, forceRefresh = true)
+                            fetchCallsSync(baseUrl, freshToken)
+                        } else {
+                            throw e
+                        }
+                    }
                     applySnapshot(snapshot)
                     attempt = 0
 
-                    openSseSync(baseUrl, token, _state.value.latestEventId) { frame ->
-                        handleFrame(frame, baseUrl, token)
+                    val activeToken = cachedDeviceSession?.takeIf { isDeviceAuth }?.token ?: token
+                    openSseSync(baseUrl, activeToken, _state.value.latestEventId) { frame ->
+                        handleFrame(frame, baseUrl, activeToken)
                     }
+                } catch (e: DeviceUnauthorizedException) {
+                    clearDeviceSession()
+                    _state.update {
+                        it.copy(
+                            connectionState = ConnectionState.UNAUTHORIZED,
+                            lastError = e.message ?: "设备未授权",
+                        )
+                    }
+                    return@launch
                 } catch (e: HttpStatusException) {
                     if (e.code == 401 || e.code == 403) {
+                        if (config.readToken.isBlank()) {
+                            clearDeviceSession()
+                        }
                         _state.update {
                             it.copy(
                                 connectionState = ConnectionState.UNAUTHORIZED,
@@ -124,7 +164,19 @@ class ActivityStreamClient(
     suspend fun testConnection(config: PiOverlayConfig): Result<ActivitySnapshot> =
         withContext(Dispatchers.IO) {
             runCatching {
-                fetchCallsSync(config.normalizedServerUrl, config.readToken.trim())
+                val baseUrl = config.normalizedServerUrl
+                val (token, isDeviceAuth) = resolveBearerTokenSync(config, forceRefresh = config.readToken.isBlank())
+                try {
+                    fetchCallsSync(baseUrl, token)
+                } catch (e: HttpStatusException) {
+                    if (isDeviceAuth && e.code == 401) {
+                        clearDeviceSession()
+                        val (freshToken, _) = resolveBearerTokenSync(config, forceRefresh = true)
+                        fetchCallsSync(baseUrl, freshToken)
+                    } else {
+                        throw e
+                    }
+                }
             }
         }
 
@@ -132,11 +184,10 @@ class ActivityStreamClient(
         if (bindings.isEmpty()) return
         // Optimistic local state update for instant Turn/Thread scoping
         applyBindingsLocally(bindings)
-        val token = config.readToken.trim()
-        if (token.isEmpty()) return
         val baseUrl = config.normalizedServerUrl
         scope.launch(Dispatchers.IO) {
             runCatching {
+                val (token, _) = resolveBearerTokenSync(config)
                 val payload = JSONObject().apply {
                     val arr = JSONArray()
                     for (b in bindings.take(50)) {
