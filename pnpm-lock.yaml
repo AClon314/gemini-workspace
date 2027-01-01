@@ -62,7 +62,11 @@ importers:
         specifier: ^6.0.3
         version: 6.0.3
 
-  packages/pi-mode-core: {}
+  packages/pi-mode-core:
+    dependencies:
+      '@gemini-workspace/i18n':
+        specifier: workspace:*
+        version: link:../i18n
 
   userscripts/gemini-pi-mode:
     dependencies:

@@ -1,3 +1,4 @@
+import { createI18n, normalizeLocale } from "@gemini-workspace/i18n";
 import {
   PI_MODE_INLINE_ATTR,
   PI_MODE_OVERLAY_ID,
@@ -217,20 +218,35 @@ export async function mountPiMode(adapter: PlatformAdapter): Promise<PiModeContr
     themeObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
   }
 
-  // Periodically refresh running durations & inline anchor if Gemini re-renders
-  const tickTimer = setInterval(() => {
-    if (destroyed) return;
-    const state = store.getState();
-    if (!state.config.enabled) return;
-    const hasRunning = state.calls.some((c) => c.status === "running");
-    if (hasRunning) {
-      render(state);
+  // On-demand timer: only ticks while at least one call is actively running
+  let tickTimer: ReturnType<typeof setInterval> | null = null;
+  const syncTickTimer = (state: PiModeState): void => {
+    const needsTick = !destroyed && state.config.enabled && state.calls.some((c) => c.status === "running");
+    if (needsTick && tickTimer === null) {
+      tickTimer = setInterval(() => {
+        if (destroyed) return;
+        const latest = store.getState();
+        if (!latest.config.enabled || !latest.calls.some((c) => c.status === "running")) {
+          if (tickTimer !== null) {
+            clearInterval(tickTimer);
+            tickTimer = null;
+          }
+          return;
+        }
+        render(latest);
+      }, 1_500);
+    } else if (!needsTick && tickTimer !== null) {
+      clearInterval(tickTimer);
+      tickTimer = null;
     }
-  }, 1_500);
+  };
+  const unsubscribeTick = store.subscribe(syncTickTimer);
 
   // Initial render + stream connect
-  render(store.getState());
-  if (store.getState().config.enabled) {
+  const initialState = store.getState();
+  render(initialState);
+  syncTickTimer(initialState);
+  if (initialState.config.enabled) {
     stream.start();
   }
 
@@ -273,7 +289,11 @@ export async function mountPiMode(adapter: PlatformAdapter): Promise<PiModeContr
     },
     destroy() {
       destroyed = true;
-      clearInterval(tickTimer);
+      if (tickTimer !== null) {
+        clearInterval(tickTimer);
+        tickTimer = null;
+      }
+      unsubscribeTick();
       themeObserver.disconnect();
       unsubscribeStore();
       unsubscribeConfig?.();
@@ -290,16 +310,17 @@ function renderDock(state: PiModeState, cluster: SubagentClusterSummary): string
     ? "running"
     : state.connectionState;
 
+  const i18n = createI18n(normalizeLocale(typeof navigator !== "undefined" ? navigator.language : "en"));
   const latestCall = state.calls[0];
-  let title = "Pi Mode";
+  let title = i18n.t("app.name");
   let sub = "";
 
   if (state.connectionState === "unauthorized") {
-    sub = "Token needed";
+    sub = i18n.t("common.status.auth_required");
   } else if (state.connectionState === "error") {
-    sub = "Offline";
+    sub = i18n.t("common.status.offline");
   } else if (state.connectionState === "reconnecting" || state.connectionState === "connecting") {
-    sub = "Connecting…";
+    sub = i18n.t("common.status.connecting");
   } else if (cluster.runningCallCount > 0) {
     title = `${cluster.runningCallCount} running`;
     sub = cluster.runningSessionCount > 1
@@ -311,18 +332,18 @@ function renderDock(state: PiModeState, cluster: SubagentClusterSummary): string
   } else if (latestCall) {
     sub = `${latestCall.tool} · ${formatDuration(latestCall.durationMs)}`;
   } else {
-    sub = "Connected";
+    sub = i18n.t("common.status.connected");
   }
 
   return `
-    <div class="gw-dock" role="region" aria-label="Gemini Workspace Pi Mode">
-      <button class="gw-dock-main" data-action="toggle-drawer" title="Toggle Trace Drawer">
+    <div class="gw-dock" role="region" aria-label="${esc(i18n.t("app.name"))}">
+      <button class="gw-dock-main" data-action="toggle-drawer" title="${esc(i18n.t("web.drawer.title"))}">
         <span class="gw-dot ${dotClass}"></span>
         <span class="gw-dock-title">${esc(title)}</span>
         <span class="gw-dock-sub">${esc(sub)}</span>
       </button>
-      <button class="gw-icon-btn" data-action="open-settings" title="Pi Mode Settings" aria-label="Settings">⚙</button>
-      <button class="gw-icon-btn" data-action="disable-pi" title="Turn off Pi Mode (restore native UI)" aria-label="Turn off Pi Mode">✕</button>
+      <button class="gw-icon-btn" data-action="open-settings" title="${esc(i18n.t("web.settings.title"))}" aria-label="${esc(i18n.t("common.action.settings"))}">⚙</button>
+      <button class="gw-icon-btn" data-action="disable-pi" title="${esc(i18n.t("web.disable.tooltip"))}" aria-label="${esc(i18n.t("web.disable.tooltip"))}">✕</button>
     </div>
   `;
 }
@@ -356,7 +377,7 @@ function renderDrawer(state: PiModeState, cluster: SubagentClusterSummary): stri
     <aside class="gw-drawer" role="complementary" aria-label="Gemini Workspace Trace Drawer">
       <div class="gw-drawer-header">
         <div class="gw-drawer-title-wrap">
-          <h2 class="gw-drawer-title">Pi Mode Trace</h2>
+          <h2 class="gw-drawer-title">${esc(createI18n(normalizeLocale(typeof navigator !== "undefined" ? navigator.language : "en")).t("web.drawer.title"))}</h2>
           <span class="gw-status-chip ${state.connectionState}">${esc(connLabel[state.connectionState])}</span>
         </div>
         <div class="gw-drawer-actions">
@@ -500,7 +521,7 @@ function renderSettingsModal(config: PiModeConfig): string {
   return `
     <div class="gw-modal-backdrop" data-action="close-settings-backdrop">
       <form class="gw-modal" data-form="settings">
-        <h3>Pi Mode Settings</h3>
+        <h3>${esc(createI18n(normalizeLocale(typeof navigator !== "undefined" ? navigator.language : "en")).t("web.settings.title"))}</h3>
         <div class="gw-field">
           <label for="gw-server-url">Gemini Workspace Server URL</label>
           <input id="gw-server-url" class="gw-input" name="serverUrl" type="url" value="${esc(config.serverUrl)}" placeholder="http://127.0.0.1:7676" required />
