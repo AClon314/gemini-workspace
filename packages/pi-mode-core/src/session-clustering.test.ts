@@ -77,8 +77,8 @@ describe("session-clustering", () => {
 
   it("summarizes tool calls cleanly from args JSON", () => {
     assert.equal(
-      summarizeToolCall("read_file", "{\"Path\":\"/workspace/gemini-workspace/HANDOFF.md\"}"),
-      "read_file · …/gemini-workspace/HANDOFF.md",
+      summarizeToolCall("read_file", "{\"Path\":\"/workspace/gemini-space/HANDOFF.md\"}"),
+      "read_file · …/gemini-space/HANDOFF.md",
     );
     assert.equal(
       summarizeToolCall("run_command", "{\"CommandLine\":\"pnpm build && pnpm test\"}"),

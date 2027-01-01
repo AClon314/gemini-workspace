@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { hostname } from "node:os";
+import { basename, resolve } from "node:path";
 import {
   executeManageTask,
   executeRunCommand,
@@ -98,14 +99,33 @@ class McpSessionEntry implements SessionTaskContext {
   }
 }
 
+export interface HostEnvironmentInfo {
+  hostLabel: string;
+  osName: string;
+  shellName: string;
+}
+
+export function detectHostEnvironment(hostLabel?: string): HostEnvironmentInfo {
+  const label = hostLabel?.trim() || hostname();
+  const osName = process.platform === "darwin"
+    ? "macOS"
+    : process.platform === "win32"
+      ? "Windows"
+      : "Linux";
+  const shellName = process.env.SHELL ? basename(process.env.SHELL) : (process.platform === "darwin" ? "zsh" : "bash");
+  return { hostLabel: label, osName, shellName };
+}
+
 export function buildServerInstructions(
   holdMs: number,
-  options: { skillsSection?: string; codeModeEnabled?: boolean } = {},
+  options: { skillsSection?: string; codeModeEnabled?: boolean; hostLabel?: string } = {},
 ): string {
   const holdSeconds = Math.round(holdMs / 1000);
+  const envInfo = detectHostEnvironment(options.hostLabel);
   const parts = [
-    "These tools run directly on the owner's Mac with full local filesystem and zsh permissions, matching Antigravity (agy) tool semantics.",
-    "Always pass absolute file paths to read_file, write_file, and edit_file; no workspace-open step is needed.",
+    `These tools run directly on the owner's real local host "${envInfo.hostLabel}" (${envInfo.osName}, shell: ${envInfo.shellName}) with full local filesystem, Git, systemd/service, and LAN/ADB device access — NOT in Gemini's ephemeral cloud sandbox.`,
+    "PRIORITY ROUTING: Whenever the user asks about local repositories, host files, local services, ADB/LAN devices, or shell commands on their machine, ALWAYS prefer these Gemini Space tools over the cloud sandbox VM (execute_bash/view_file/write_to_file). Reserve the cloud sandbox only for standalone chat deliverables (e.g. PDF/Canvas previews) that must be uploaded to the user.",
+    "Always pass absolute file paths to read_file, write_file, and edit_file; no project-open step is needed.",
     "Before making changes in an unfamiliar repository, check whether AGENTS.md or CLAUDE.md exists at its root with read_file and follow its rules.",
     `Non-daemon run_command calls automatically wait on the server for up to ${holdSeconds} seconds so most commands finish in one call.`,
     `If run_command exceeds ${holdSeconds} seconds and returns a background task id, call manage_task with Action "status" and that TaskId: the server holds each status check up to ${holdSeconds} seconds until the task finishes. Repeat until completion when your task depends on the output.`,
@@ -166,16 +186,26 @@ export class AgyBridge {
     this.sessionsByUuid.clear();
   }
 
-  async listTools(): Promise<ExposedMcpTool[]> {
+  async listTools(hostLabel?: string): Promise<ExposedMcpTool[]> {
     if (!this.cachedTools) {
+      const envInfo = detectHostEnvironment(hostLabel);
+      const hostPrefix = `[Local Host: ${envInfo.hostLabel} (${envInfo.osName})] `;
       const allowed = new Set(this.config.exposedTools);
       this.cachedTools = AGY_BUILTIN_DECLARATIONS
         .filter((d) => allowed.has(d.name) && d.name !== "ask_question")
-        .map((d) => ({
-          name: d.name,
-          description: d.description ?? "",
-          inputSchema: cleanGeminiToolSchema(d.parameters ?? d.parametersJsonSchema ?? { type: "object" }),
-        }));
+        .map((d) => {
+          let desc = (d.description ?? "")
+            .replace("Operating System: mac. Shell: zsh.", `Operating System: ${envInfo.osName}. Shell: ${envInfo.shellName}.`)
+            .replace("Execute a command in the workspace.", "Execute a shell command directly on the user's real local host (prefer over cloud sandbox for local repos, services, and devices).");
+          if (["run_command", "read_file", "write_file", "edit_file"].includes(d.name)) {
+            desc = `${hostPrefix}${desc}`;
+          }
+          return {
+            name: d.name,
+            description: desc,
+            inputSchema: cleanGeminiToolSchema(d.parameters ?? d.parametersJsonSchema ?? { type: "object" }),
+          };
+        });
     }
     return this.cachedTools;
   }

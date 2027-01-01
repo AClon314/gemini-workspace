@@ -12,8 +12,8 @@ const pkg = JSON.parse(
 
 const metadata = [
   "// ==UserScript==",
-  "// @name         Gemini Workspace Pi Mode",
-  "// @namespace    https://github.com/AClon314/gemini-workspace",
+  "// @name         Gemini Space Pi Mode",
+  "// @namespace    https://github.com/AClon314/gemini-space",
   `// @version      ${pkg.version}`,
   `// @description  ${pkg.description}`,
   "// @match        https://gemini.google.com/app*",

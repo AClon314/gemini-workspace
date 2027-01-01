@@ -10,7 +10,7 @@ import { resourceUrlFromServerUrl } from "@modelcontextprotocol/sdk/shared/auth-
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { ActivityStore } from "./activity-store.js";
-import { createActivityWebRouter, WORKSPACE_WEB_PATH } from "./activity-web.js";
+import { createActivityWebRouter, SPACE_WEB_PATH } from "./activity-web.js";
 import { AgyBridge, buildServerInstructions, type BridgeToolCallResult } from "./agy-bridge.js";
 import { CodeModeManager, codeModeToolDefinitions } from "./code-mode.js";
 import { callFastTool, fastToolDefinitions, isFastTool } from "./fast-tools.js";
@@ -19,7 +19,7 @@ import { logEvent, requestIp, requestPath } from "./logger.js";
 import { SingleUserOAuthProvider } from "./oauth-provider.js";
 import { shutdownHttpServer } from "./server-shutdown.js";
 import { discoverLocalSkills, formatSkillsForInstructions } from "./skills.js";
-import { GEMINI_WORKSPACE_VERSION } from "./version.js";
+import { GEMINI_SPACE_VERSION } from "./version.js";
 
 export interface RunningServer {
   app: express.Express;
@@ -76,7 +76,7 @@ export async function createServer(
 
   const bearerAuth = requireBearerAuth({
     verifier: oauthProvider,
-    requiredScopes: [config.oauth.scopes[0] ?? "gemini-workspace"],
+    requiredScopes: [config.oauth.scopes[0] ?? "gemini-space"],
     resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resourceServerUrl),
   });
 
@@ -106,11 +106,12 @@ export async function createServer(
   const instructions = buildServerInstructions(config.agy.holdMs, {
     skillsSection: formatSkillsForInstructions(discoveredSkills),
     codeModeEnabled: Boolean(codeMode),
+    hostLabel: config.hostLabel,
   });
   const cachedAllTools = [
-    ...(await bridge.listTools()),
+    ...(await bridge.listTools(config.hostLabel)),
     ...fastToolDefinitions(),
-    ...(codeMode ? codeModeToolDefinitions(config.agy.holdMs) : []),
+    ...(codeMode ? codeModeToolDefinitions(config.agy.holdMs, config.hostLabel) : []),
   ];
 
   app.use(
@@ -120,13 +121,13 @@ export async function createServer(
       baseUrl: new URL(config.publicBaseUrl),
       resourceServerUrl,
       scopesSupported: config.oauth.scopes,
-      resourceName: "Gemini Workspace",
+      resourceName: "Gemini Space",
     }),
   );
 
   if (config.ui.enabled && activityStore) {
     app.use(
-      WORKSPACE_WEB_PATH,
+      SPACE_WEB_PATH,
       createActivityWebRouter({
         ownerToken: config.oauth.ownerToken,
         activityReadToken: config.activity.readToken,
@@ -141,8 +142,8 @@ export async function createServer(
   app.get("/healthz", (_req, res) => {
     res.json({
       ok: true,
-      name: "gemini-workspace",
-      version: GEMINI_WORKSPACE_VERSION,
+      name: "gemini-space",
+      version: GEMINI_SPACE_VERSION,
       activeSessions: bridge.activeSessionCount(),
       skillsCount: discoveredSkills.length,
       codeMode: Boolean(codeMode),
@@ -192,7 +193,7 @@ export async function createServer(
       });
 
       const mcpServer = new Server(
-        { name: "gemini-workspace", version: GEMINI_WORKSPACE_VERSION },
+        { name: "gemini-space", version: GEMINI_SPACE_VERSION },
         {
           capabilities: { tools: {} },
           instructions,
@@ -360,10 +361,10 @@ async function isMainModule(): Promise<boolean> {
 if (await isMainModule()) {
   const { app, config, close } = await createServer();
   const httpServer = app.listen(config.listenPort, config.host, () => {
-    console.log(`gemini-workspace listening on http://${config.host}:${config.listenPort}/mcp`);
+    console.log(`gemini-space listening on http://${config.host}:${config.listenPort}/mcp`);
     console.log(`public base url: ${config.publicBaseUrl}`);
     if (config.ui.enabled) {
-      console.log(`activity web ui: ${config.publicBaseUrl}${WORKSPACE_WEB_PATH}/`);
+      console.log(`activity web ui: ${config.publicBaseUrl}${SPACE_WEB_PATH}/`);
     }
     console.log(`agy binary: ${config.agy.bin}`);
     console.log(`agy workspace: ${config.agy.workspace}`);
@@ -378,7 +379,7 @@ if (await isMainModule()) {
     void shutdownHttpServer(httpServer, close)
       .then(() => process.exit(0))
       .catch((error) => {
-        console.error("gemini-workspace shutdown failed", error);
+        console.error("gemini-space shutdown failed", error);
         process.exit(1);
       });
   };

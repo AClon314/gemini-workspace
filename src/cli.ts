@@ -13,12 +13,12 @@ import { discoverLocalSkills } from "./skills.js";
 import {
   generateActivityReadToken,
   generateOwnerToken,
-  loadGeminiWorkspaceFiles,
-  setGeminiWorkspaceConfigValue,
-  writeGeminiWorkspaceAuth,
-  writeGeminiWorkspaceConfig,
+  loadGeminiSpaceFiles,
+  setGeminiSpaceConfigValue,
+  writeGeminiSpaceAuth,
+  writeGeminiSpaceConfig,
 } from "./user-config.js";
-import { GEMINI_WORKSPACE_VERSION } from "./version.js";
+import { GEMINI_SPACE_VERSION } from "./version.js";
 
 type Command =
   | "serve"
@@ -58,7 +58,7 @@ async function main(argv: string[]): Promise<void> {
       printHelp();
       return;
     case "version":
-      console.log(GEMINI_WORKSPACE_VERSION);
+      console.log(GEMINI_SPACE_VERSION);
       return;
   }
 }
@@ -74,7 +74,7 @@ function normalizeCommand(raw: string | undefined): Command {
 async function runServe(): Promise<void> {
   const { app, config, close } = await createServer();
   const httpServer = app.listen(config.listenPort, config.host, () => {
-    console.log(`gemini-workspace agy-bridge listening on http://${config.host}:${config.listenPort}/mcp`);
+    console.log(`gemini-space agy-bridge listening on http://${config.host}:${config.listenPort}/mcp`);
     console.log(`public base url: ${config.publicBaseUrl}`);
     console.log(`agy binary: ${config.agy.bin}`);
     console.log(`agy workspace: ${config.agy.workspace}`);
@@ -88,7 +88,7 @@ async function runServe(): Promise<void> {
     void shutdownHttpServer(httpServer, close)
       .then(() => process.exit(0))
       .catch((error) => {
-        console.error("gemini-workspace shutdown failed", error);
+        console.error("gemini-space shutdown failed", error);
         process.exit(1);
       });
   };
@@ -97,7 +97,7 @@ async function runServe(): Promise<void> {
 }
 
 function runInit(args: string[]): void {
-  const files = loadGeminiWorkspaceFiles();
+  const files = loadGeminiSpaceFiles();
   let publicUrl: string | undefined;
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === "--public-url" && args[i + 1]) {
@@ -107,12 +107,12 @@ function runInit(args: string[]): void {
   }
 
   if (!files.configExists) {
-    writeGeminiWorkspaceConfig({
+    writeGeminiSpaceConfig({
       configVersion: 1,
       server: publicUrl ? { publicBaseUrl: publicUrl } : {},
     });
   } else if (publicUrl) {
-    setGeminiWorkspaceConfigValue(["server", "publicBaseUrl"], publicUrl);
+    setGeminiSpaceConfigValue(["server", "publicBaseUrl"], publicUrl);
   }
 
   const nextAuth = { ...files.auth };
@@ -130,7 +130,7 @@ function runInit(args: string[]): void {
     console.log(`Generated read-only activity token in ${files.authPath}`);
   }
   if (authChanged) {
-    writeGeminiWorkspaceAuth(nextAuth);
+    writeGeminiSpaceAuth(nextAuth);
   }
 }
 
@@ -187,7 +187,7 @@ async function runDoctor(): Promise<void> {
 
 function runConfigCommand(args: string[]): void {
   const [sub, key, rawVal] = args;
-  const files = loadGeminiWorkspaceFiles();
+  const files = loadGeminiSpaceFiles();
   if (!sub || sub === "show" || sub === "path") {
     console.log(files.configPath);
     console.log(JSON.stringify(files.config, null, 2));
@@ -200,24 +200,24 @@ function runConfigCommand(args: string[]): void {
     } catch {
       // treat as string
     }
-    const updatedPath = setGeminiWorkspaceConfigValue(key.split("."), parsed as Record<string, unknown>);
+    const updatedPath = setGeminiSpaceConfigValue(key.split("."), parsed as Record<string, unknown>);
     console.log(`Updated ${updatedPath}`);
     return;
   }
-  throw new Error("Usage: gemini-workspace config [show | set <dot.path> <json-or-string>]");
+  throw new Error("Usage: gemini-space config [show | set <dot.path> <json-or-string>]");
 }
 
 function printHelp(): void {
   console.log(
     [
-      "gemini-workspace — Gemini Web AGY MCP Bridge",
+      "gemini-space — Gemini Web AGY MCP Bridge",
       "",
       "Commands:",
-      "  gemini-workspace serve              Start the OAuth + AGY MCP bridge server",
-      "  gemini-workspace doctor             Verify config, OAuth SQLite state, and live agy bridge tools",
-      "  gemini-workspace init [--public-url <url>]  Initialize config.jsonc and owner password",
-      "  gemini-workspace config [show | set <key> <value>]",
-      "  gemini-workspace version",
+      "  gemini-space serve              Start the OAuth + AGY MCP bridge server",
+      "  gemini-space doctor             Verify config, OAuth SQLite state, and live agy bridge tools",
+      "  gemini-space init [--public-url <url>]  Initialize config.jsonc and owner password",
+      "  gemini-space config [show | set <key> <value>]",
+      "  gemini-space version",
     ].join("\n"),
   );
 }

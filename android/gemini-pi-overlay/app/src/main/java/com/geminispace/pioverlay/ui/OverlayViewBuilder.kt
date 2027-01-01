@@ -1,4 +1,4 @@
-package com.geminiworkspace.pioverlay.ui
+package com.geminispace.pioverlay.ui
 
 import android.content.Context
 import android.content.res.Configuration
@@ -14,12 +14,12 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import com.geminiworkspace.pioverlay.data.ActivityCallRecord
-import com.geminiworkspace.pioverlay.data.CallStatus
-import com.geminiworkspace.pioverlay.data.ClusterView
-import com.geminiworkspace.pioverlay.data.ConnectionState
-import com.geminiworkspace.pioverlay.data.SessionClusterer
-import com.geminiworkspace.pioverlay.data.StreamUiState
+import com.geminispace.pioverlay.data.ActivityCallRecord
+import com.geminispace.pioverlay.data.CallStatus
+import com.geminispace.pioverlay.data.ClusterView
+import com.geminispace.pioverlay.data.ConnectionState
+import com.geminispace.pioverlay.data.SessionClusterer
+import com.geminispace.pioverlay.data.StreamUiState
 import org.json.JSONObject
 
 data class OverlayPalette(

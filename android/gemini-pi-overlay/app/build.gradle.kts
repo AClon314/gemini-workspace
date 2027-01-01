@@ -29,11 +29,11 @@ val defaultServerUrl = loadEnvValue("PI_OVERLAY_SERVER_URL", "http://127.0.0.1:7
     .replace("\"", "\\\"")
 
 android {
-    namespace = "com.geminiworkspace.pioverlay"
+    namespace = "com.geminispace.pioverlay"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.geminiworkspace.geminitrace"
+        applicationId = "com.geminispace.geminitrace"
         minSdk = 26
         targetSdk = 34
         versionCode = 3

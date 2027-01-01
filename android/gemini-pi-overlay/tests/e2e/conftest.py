@@ -42,5 +42,5 @@ def api_client() -> WorkspaceApiClient:
     token = os.environ.get("PI_OVERLAY_BEARER_TOKEN", "").strip()
     client = WorkspaceApiClient(base_url=base_url, bearer_token=token)
     if not client.is_reachable():
-        pytest.skip(f"gemini-workspace backend unreachable at {base_url}")
+        pytest.skip(f"gemini-space backend unreachable at {base_url}")
     return client

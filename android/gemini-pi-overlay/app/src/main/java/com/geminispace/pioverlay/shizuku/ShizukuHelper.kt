@@ -1,12 +1,12 @@
-package com.geminiworkspace.pioverlay.shizuku
+package com.geminispace.pioverlay.shizuku
 
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
-import com.geminiworkspace.pioverlay.BuildConfig
-import com.geminiworkspace.pioverlay.service.GeminiFocusAccessibilityService
+import com.geminispace.pioverlay.BuildConfig
+import com.geminispace.pioverlay.service.GeminiFocusAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext

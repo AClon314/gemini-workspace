@@ -35,7 +35,7 @@ const DEVICE_SESSION_TTL_MS = 24 * 60 * 60 * 1_000;
 const MAX_PENDING_CHALLENGES = 128;
 
 export function defaultAuthorizedDevicesPath(): string {
-  return join(homedir(), ".gemini-workspace", "authorized_devices.json");
+  return join(homedir(), ".gemini-space", "authorized_devices.json");
 }
 
 export function computeKeyIdFromPem(publicKeyPem: string): string {

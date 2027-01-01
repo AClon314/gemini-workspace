@@ -3,7 +3,7 @@ testpaths = ["."]
 python_files = ["test_*.py"]
 markers = [
     "device: requires a connected Android device via ADB",
-    "api: requires a reachable gemini-workspace backend HTTP server",
+    "api: requires a reachable gemini-space backend HTTP server",
     "interactive: sends or depends on live Gemini prompt generation",
 ]
 addopts = "-v --strict-markers"

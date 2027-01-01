@@ -18,7 +18,7 @@
   "auth.device.section_title": "Device Public Key Auth (SSH-style)",
   "auth.device.key_info": "Key ID: {keyId} (ECDSA P-256 · AndroidKeyStore)\nAuthenticates automatically using your hardware-backed device key.",
   "auth.device.keystore_error": "Keystore initialization failed.",
-  "auth.device.copied": "Copied public key (Key ID: {keyId}). Register it in ~/.gemini-workspace/authorized_devices.json.",
+  "auth.device.copied": "Copied public key (Key ID: {keyId}). Register it in ~/.gemini-space/authorized_devices.json.",
   "auth.device.unauthorized": "Device not authorized (Key ID: {keyId})",
   "auth.device.verify_failed": "Device signature verification failed (HTTP {code})",
   "auth.device.server_unsupported": "Server does not support device public-key auth yet. Please restart the server.",

@@ -7,7 +7,7 @@ import {
   type PlatformAdapter,
   type SseStreamCallbacks,
   type SseStreamHandle,
-} from "@gemini-workspace/pi-mode-core";
+} from "@gemini-space/pi-mode-core";
 import { browser } from "wxt/browser";
 import { defineContentScript } from "wxt/utils/define-content-script";
 import {

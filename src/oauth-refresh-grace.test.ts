@@ -13,7 +13,7 @@ const baseConfig: OAuthConfig = {
   ownerToken: "test-owner-token-that-is-long-enough",
   accessTokenTtlSeconds: 3600,
   refreshTokenTtlSeconds: 2592000,
-  scopes: ["gemini-workspace", "read"],
+  scopes: ["gemini-space", "read"],
   allowedResourceUrls: ["https://tunnel.example.com/v1/mcp/tunnel_123"],
   allowedRedirectHosts: ["chatgpt.com"],
 };
@@ -40,22 +40,22 @@ test("grace reuse keeps the client, scope, and resource checks", async (t) => {
   await testGraceDoesNotRelaxRefreshPolicy(await fixture(t));
 });
 
-test("tokens issued with the legacy devspace scope keep working and refresh to gemini-workspace", async (t) => {
+test("tokens issued with the legacy devspace scope keep working and refresh to gemini-space", async (t) => {
   const provider = new SingleUserOAuthProvider(baseConfig, serverUrl, join(await fixture(t), "legacy"));
   try {
     const { client, tokens } = await issueInitialTokens(provider, ["devspace"]);
-    assert.deepEqual((await provider.verifyAccessToken(tokens.access_token)).scopes, ["gemini-workspace"]);
+    assert.deepEqual((await provider.verifyAccessToken(tokens.access_token)).scopes, ["gemini-space"]);
 
     const refreshed = await provider.exchangeRefreshToken(client, tokens.refresh_token, ["devspace"]);
-    assert.equal(refreshed.scope, "gemini-workspace");
-    assert.deepEqual((await provider.verifyAccessToken(refreshed.access_token)).scopes, ["gemini-workspace"]);
+    assert.equal(refreshed.scope, "gemini-space");
+    assert.deepEqual((await provider.verifyAccessToken(refreshed.access_token)).scopes, ["gemini-space"]);
   } finally {
     provider.close();
   }
 });
 
 async function fixture(t: TestContext): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "gemini-workspace-oauth-grace-test-"));
+  const root = await mkdtemp(join(tmpdir(), "gemini-space-oauth-grace-test-"));
   t.after(async () => {
     Date.now = realDateNow;
     await rm(root, { recursive: true, force: true });
@@ -218,7 +218,7 @@ async function testGraceDoesNotRelaxRefreshPolicy(root: string): Promise<void> {
   }
 }
 
-async function issueInitialTokens(provider: SingleUserOAuthProvider, scopes = ["gemini-workspace"]) {
+async function issueInitialTokens(provider: SingleUserOAuthProvider, scopes = ["gemini-space"]) {
   const client = await provider.clientsStore.registerClient?.({
     redirect_uris: [redirectUri],
     client_name: "Test client",

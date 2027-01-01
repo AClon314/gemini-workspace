@@ -11,7 +11,7 @@ export interface DatabaseHandle {
 }
 
 export function databasePath(stateDir: string): string {
-  return join(stateDir, "gemini-workspace.sqlite");
+  return join(stateDir, "gemini-space.sqlite");
 }
 
 export function openDatabase(stateDir: string): DatabaseHandle {

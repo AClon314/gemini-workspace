@@ -1,8 +1,8 @@
-# Gemini Workspace
+# Gemini Space
 
 **[English](./README.md) · [简体中文](./README.zh-CN.md)**
 
-[![CI](https://github.com/cunninghamcard-bit/gemini-workspace/actions/workflows/ci.yml/badge.svg)](https://github.com/cunninghamcard-bit/gemini-workspace/actions/workflows/ci.yml)
+[![CI](https://github.com/cunninghamcard-bit/gemini-space/actions/workflows/ci.yml/badge.svg)](https://github.com/cunninghamcard-bit/gemini-space/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >= 22.19](https://img.shields.io/badge/node-%3E%3D22.19-339933.svg)](https://nodejs.org)
 
@@ -10,7 +10,7 @@
 
 ---
 
-## Why Gemini Workspace?
+## Why Gemini Space?
 
 Most local coding MCP servers (`Desktop Commander`, `DevSpace`, `Filesystem MCP`) were designed around ChatGPT / Codex (`exec_command`, `write_stdin`, `apply_patch`, `open_workspace`) or Claude Code. When you connect them to **Gemini Web (`gemini.google.com` → Custom Connectors)**, you hit two walls:
 
@@ -20,7 +20,7 @@ Most local coding MCP servers (`Desktop Commander`, `DevSpace`, `Filesystem MCP`
    - **~60s hard RPC timeout & no MCP `Tasks`**: Gemini Web declares MCP `2025-11-25` without `tasks` capability, ignores post-turn server push notifications, and kills any tool call exceeding ~60s (`DEADLINE_EXCEEDED`).
    - **Parallel Task Subagents**: In **Gemini Task** mode, Gemini spawns multiple cloud subagents that simultaneously `initialize` against your `/mcp` endpoint. Without session isolation and concurrent refresh-token rotation grace, subagents either block each other past 60s, leak background task notices across agents, or trigger `401` token-rotation races.
 
-**Gemini Workspace** is a lightweight, self-hosted MCP server built from the ground up around those exact constraints—with **zero closed-source binary dependencies** (only 6 runtime npm packages + Node's built-in `node:sqlite`).
+**Gemini Space** is a lightweight, self-hosted MCP server built from the ground up around those exact constraints—with **zero closed-source binary dependencies** (only 6 runtime npm packages + Node's built-in `node:sqlite`).
 
 ---
 
@@ -45,7 +45,7 @@ Most local coding MCP servers (`Desktop Commander`, `DevSpace`, `Filesystem MCP`
 - **Code Mode (`execute` / `poll_execution` / `cancel_execution`)**
   - Run an async JavaScript snippet on your machine calling all 5 `agy` tools and all 5 batch tools (`tools.batch_search`, `tools.read_slices`, `tools.apply_edits`, `tools.run_checks`, etc.) in loops or `Promise.all`—collapsing 20+ operations into a **single Gemini tool call**.
 - **Automatic Local Skills Injection**
-  - Scans `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, and `~/.gemini-workspace/skills` (`SKILL.md`) into MCP `instructions` (injected directly into Gemini Web's system prompt).
+  - Scans `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, and `~/.gemini-space/skills` (`SKILL.md`) into MCP `instructions` (injected directly into Gemini Web's system prompt).
 - **OAuth 2.1 + `/web/` Activity Dashboard**
   - Single-owner password approval page, SHA-256 hashed SQLite token store with a **300-second refresh-token rotation grace window**, built-in Gemini Schema sanitizer, and a zero-build `/web/` UI to inspect every subagent session and tool call.
 
@@ -83,7 +83,7 @@ flowchart LR
 
   Tunnel["HTTPS Tunnel\n(Tailscale Funnel / Cloudflare)"]
 
-  subgraph Gemini Workspace (Local Mac / Linux)
+  subgraph Gemini Space (Local Mac / Linux)
     Auth["OAuth 2.1 + 300s Refresh Grace\n+ Gemini Schema Sanitizer"]
     Router["Soft Session Router\n(S1 / S2 Isolated Queues)"]
     Engine["Deterministic AGY Engine\n(80x24 PTY · 45s Hold · Multimodal FS)"]
@@ -108,8 +108,8 @@ flowchart LR
 ### 2. Clone & Build
 
 ```bash
-git clone https://github.com/cunninghamcard-bit/gemini-workspace.git
-cd gemini-workspace
+git clone https://github.com/cunninghamcard-bit/gemini-space.git
+cd gemini-space
 pnpm install
 pnpm build
 ```
@@ -120,17 +120,17 @@ pnpm build
 # Expose local port 7676 over HTTPS (example using Tailscale Funnel):
 tailscale funnel --bg 7676
 
-# Initialize ~/.gemini-workspace/config.jsonc and generate your Owner Password in ~/.gemini-workspace/auth.json:
-./bin/gemini-workspace.js init --public-url https://your-machine.your-tailnet.ts.net
+# Initialize ~/.gemini-space/config.jsonc and generate your Owner Password in ~/.gemini-space/auth.json:
+./bin/gemini-space.js init --public-url https://your-machine.your-tailnet.ts.net
 
 # Verify everything is ready:
-./bin/gemini-workspace.js doctor
+./bin/gemini-space.js doctor
 
 # Start the server:
-./bin/gemini-workspace.js serve
+./bin/gemini-space.js serve
 ```
 
-> **Tip:** Your generated Owner Password is saved in `~/.gemini-workspace/auth.json` (`ownerToken`). You will enter it once when authorizing Gemini Web or signing into `https://<your-host>/web/`.
+> **Tip:** Your generated Owner Password is saved in `~/.gemini-space/auth.json` (`ownerToken`). You will enter it once when authorizing Gemini Web or signing into `https://<your-host>/web/`.
 
 ### 4. Connect to Google Gemini Web
 
@@ -139,8 +139,8 @@ tailscale funnel --bg 7676
    ```text
    https://your-machine.your-tailnet.ts.net/mcp
    ```
-   *(Leave Client ID / Secret blank — Gemini Workspace supports dynamic OAuth client registration.)*
-3. Approve the connection using your **Owner Password** from `~/.gemini-workspace/auth.json`.
+   *(Leave Client ID / Secret blank — Gemini Space supports dynamic OAuth client registration.)*
+3. Approve the connection using your **Owner Password** from `~/.gemini-space/auth.json`.
 4. Open a chat (or **Gemini Task**) and start coding directly against your local repositories!
 
 > ⚠️ **Important Google Connector Caveat:** Google binds custom connectors by **hostname** (`*.your-tailnet.ts.net`). Do **not** register a second test connector on the same hostname (even on a different port like `:8443`), or Google will overwrite/revoke the shared OAuth account link. Always use a separate hostname (e.g., `*.trycloudflare.com`) if testing another MCP server alongside production.
@@ -154,35 +154,35 @@ Web Gemini uses a remote connector over HTTPS + OAuth. The **Gemini desktop app'
 1. Gemini desktop app → Settings → Set up custom connected app → **Local MCP**
 2. Command (absolute paths required):
    ```bash
-   /absolute/path/to/node /absolute/path/to/gemini-workspace/bin/mcp-stdio.js
+   /absolute/path/to/node /absolute/path/to/gemini-space/bin/mcp-stdio.js
    ```
 3. Click Next.
 
 In a source checkout you can also run `pnpm start:stdio`. The tool set matches HTTP mode: `read_file`, `write_file`, `edit_file`, `run_command`, `manage_task`, the batch tools (`batch_search`, `apply_edits`, `read_slices`, `quick_outline`, `run_checks`), plus `execute` / `poll_execution` / `cancel_execution` when Code Mode is enabled.
 
-> **stdout is the protocol channel.** Any non-JSON-RPC output on stdout breaks the client's parser, so this entry redirects `console.log/info/debug` to stderr and does not start the `/web/` audit panel. Configuration is still loaded from `~/.gemini-workspace/config.jsonc`.
+> **stdout is the protocol channel.** Any non-JSON-RPC output on stdout breaks the client's parser, so this entry redirects `console.log/info/debug` to stderr and does not start the `/web/` audit panel. Configuration is still loaded from `~/.gemini-space/config.jsonc`.
 
 ---
 
 ## Running as a Background Service (`launchd` on macOS)
 
-Create `~/Library/LaunchAgents/dev.gemini-workspace.server.plist`:
+Create `~/Library/LaunchAgents/dev.gemini-space.server.plist`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>dev.gemini-workspace.server</string>
+  <key>Label</key><string>dev.gemini-space.server</string>
   <key>ProgramArguments</key>
   <array>
     <string>/opt/homebrew/bin/node</string>
     <string>--import</string>
-    <string>/ABSOLUTE/PATH/TO/gemini-workspace/bin/silence-sqlite-warning.js</string>
-    <string>/ABSOLUTE/PATH/TO/gemini-workspace/dist/cli.js</string>
+    <string>/ABSOLUTE/PATH/TO/gemini-space/bin/silence-sqlite-warning.js</string>
+    <string>/ABSOLUTE/PATH/TO/gemini-space/dist/cli.js</string>
     <string>serve</string>
   </array>
-  <key>WorkingDirectory</key><string>/ABSOLUTE/PATH/TO/gemini-workspace</string>
+  <key>WorkingDirectory</key><string>/ABSOLUTE/PATH/TO/gemini-space</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
@@ -190,8 +190,8 @@ Create `~/Library/LaunchAgents/dev.gemini-workspace.server.plist`:
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>/Users/YOUR_USERNAME/.devspace/logs/gemini-workspace.out.log</string>
-  <key>StandardErrorPath</key><string>/Users/YOUR_USERNAME/.devspace/logs/gemini-workspace.err.log</string>
+  <key>StandardOutPath</key><string>/Users/YOUR_USERNAME/.devspace/logs/gemini-space.out.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOUR_USERNAME/.devspace/logs/gemini-space.err.log</string>
 </dict>
 </plist>
 ```
@@ -199,12 +199,12 @@ Create `~/Library/LaunchAgents/dev.gemini-workspace.server.plist`:
 Load it:
 
 ```bash
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.gemini-workspace.server.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.gemini-space.server.plist
 ```
 
 ---
 
-## Configuration (`~/.gemini-workspace/config.jsonc`)
+## Configuration (`~/.gemini-space/config.jsonc`)
 
 ```jsonc
 {
@@ -244,11 +244,11 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.gemini-workspace.ser
 ## CLI Reference
 
 ```bash
-gemini-workspace serve                        # Start OAuth + MCP + /web/ server
-gemini-workspace doctor                       # Verify config, OAuth DB, discovered skills & tools
-gemini-workspace init --public-url <https>    # Initialize config.jsonc and Owner Password
-gemini-workspace config show                  # Print resolved configuration
-gemini-workspace config set codeMode.enabled false
+gemini-space serve                        # Start OAuth + MCP + /web/ server
+gemini-space doctor                       # Verify config, OAuth DB, discovered skills & tools
+gemini-space init --public-url <https>    # Initialize config.jsonc and Owner Password
+gemini-space config show                  # Print resolved configuration
+gemini-space config set codeMode.enabled false
 ```
 
 ---

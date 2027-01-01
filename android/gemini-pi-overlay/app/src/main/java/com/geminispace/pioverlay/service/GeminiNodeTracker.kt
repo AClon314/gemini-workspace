@@ -1,4 +1,4 @@
-package com.geminiworkspace.pioverlay.service
+package com.geminispace.pioverlay.service
 
 import android.graphics.Rect
 import android.os.SystemClock
@@ -418,100 +418,8 @@ class GeminiNodeTracker {
             }
         }
 
-        // 2. Completed turn tail anchor: tuck neatly inside the 👍 👎 Share Copy ⋯ [Pi] 🔊 action bar
-        if (actionsSection != null) {
-            val aRect = Rect().also { actionsSection.getBoundsInScreen(it) }
-            val actionsRow = findFirstById(actionsSection, ID_ACTIONS_ROW)
-            val ttsBtn = findFirstById(actionsSection, ID_ACTION_TTS_BTN)
-            val slot = computeActionBarSlot(aRect, actionsRow, ttsBtn, refreshBounds = false)
-            cachedAnchorNode = actionsSection
-            cachedActionsRow = actionsRow
-            cachedTtsBtn = ttsBtn
-            cachedAnchorMode = AnchorMode.ACTION_BAR_INLINE
-            return ViewportAnchor(
-                packageName = pkg,
-                isGeminiChatScreen = true,
-                parentClassName = chatList?.className?.toString() ?: "ChatFragment",
-                safeViewportRect = safeVp,
-                anchorRect = aRect,
-                actionBarSlotRect = slot,
-                topBarSlotRect = topBarSlot,
-                liveCanvasRect = null,
-                drawerRect = drawerRect,
-                activeThreadKey = activeThreadKey,
-                activeThreadTitle = activeThreadTitle,
-                activeTurnHash = cachedTurnHash,
-                activePromptPreview = cachedPromptPreview,
-                domSubagentCount = cachedDomSubagentCount,
-                activeResponseEstimatedTokens = estimatedTokens,
-                anchorMode = AnchorMode.ACTION_BAR_INLINE,
-                isStreaming = isStreaming,
-                isFlinging = isFlinging,
-                debugInfo = formatDebug(pkg, AnchorMode.ACTION_BAR_INLINE, safeVp, slot, cached = false),
-            )
-        }
-
-        // 3. Fallback to Agent processing card header
-        if (agentCard != null) {
-            val aRect = Rect().also { agentCard.getBoundsInScreen(it) }
-            cachedAnchorNode = agentCard
-            cachedActionsRow = null
-            cachedTtsBtn = null
-            cachedAnchorMode = AnchorMode.AGENT_CARD_HEADER
-            return ViewportAnchor(
-                packageName = pkg,
-                isGeminiChatScreen = true,
-                parentClassName = chatList?.className?.toString() ?: "ChatFragment",
-                safeViewportRect = safeVp,
-                anchorRect = aRect,
-                actionBarSlotRect = null,
-                topBarSlotRect = topBarSlot,
-                liveCanvasRect = null,
-                drawerRect = drawerRect,
-                activeThreadKey = activeThreadKey,
-                activeThreadTitle = activeThreadTitle,
-                activeTurnHash = cachedTurnHash,
-                activePromptPreview = cachedPromptPreview,
-                domSubagentCount = cachedDomSubagentCount,
-                activeResponseEstimatedTokens = estimatedTokens,
-                anchorMode = AnchorMode.AGENT_CARD_HEADER,
-                isStreaming = isStreaming,
-                isFlinging = isFlinging,
-                debugInfo = formatDebug(pkg, AnchorMode.AGENT_CARD_HEADER, safeVp, aRect, cached = false),
-            )
-        }
-
-        // 4. Fallback to latest visible assistant response container
-        if (contentTurn != null) {
-            val aRect = Rect().also { contentTurn.getBoundsInScreen(it) }
-            cachedAnchorNode = contentTurn
-            cachedActionsRow = null
-            cachedTtsBtn = null
-            cachedAnchorMode = AnchorMode.MESSAGE_TURN_BOTTOM
-            return ViewportAnchor(
-                packageName = pkg,
-                isGeminiChatScreen = true,
-                parentClassName = chatList?.className?.toString() ?: "ChatFragment",
-                safeViewportRect = safeVp,
-                anchorRect = aRect,
-                actionBarSlotRect = null,
-                topBarSlotRect = topBarSlot,
-                liveCanvasRect = null,
-                drawerRect = drawerRect,
-                activeThreadKey = activeThreadKey,
-                activeThreadTitle = activeThreadTitle,
-                activeTurnHash = cachedTurnHash,
-                activePromptPreview = cachedPromptPreview,
-                domSubagentCount = cachedDomSubagentCount,
-                activeResponseEstimatedTokens = estimatedTokens,
-                anchorMode = AnchorMode.MESSAGE_TURN_BOTTOM,
-                isStreaming = isStreaming,
-                isFlinging = isFlinging,
-                debugInfo = formatDebug(pkg, AnchorMode.MESSAGE_TURN_BOTTOM, safeVp, aRect, cached = false),
-            )
-        }
-
-        // 5. Zero-state fallback
+        // 2. Idle / completed turn: always keep history pill docked cleanly in the top-right
+        // (never follow the 👍 👎 Share Copy action bar at the bottom of answers).
         cachedAnchorNode = null
         cachedActionsRow = null
         cachedTtsBtn = null
@@ -530,11 +438,12 @@ class GeminiNodeTracker {
             activeThreadTitle = activeThreadTitle,
             activeTurnHash = cachedTurnHash,
             activePromptPreview = cachedPromptPreview,
-                domSubagentCount = cachedDomSubagentCount,
+            domSubagentCount = cachedDomSubagentCount,
+            activeResponseEstimatedTokens = estimatedTokens,
             anchorMode = AnchorMode.VIEWPORT_TOP_DOCK,
             isStreaming = isStreaming,
             isFlinging = isFlinging,
-            debugInfo = formatDebug(pkg, AnchorMode.VIEWPORT_TOP_DOCK, safeVp, null, cached = false),
+            debugInfo = formatDebug(pkg, AnchorMode.VIEWPORT_TOP_DOCK, safeVp, topBarSlot, cached = false),
         )
     }
 

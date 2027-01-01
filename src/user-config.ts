@@ -19,52 +19,61 @@ import {
 } from "jsonc-parser";
 import * as z from "zod/v4";
 import {
-  defaultGeminiWorkspaceConfig,
-  geminiWorkspaceConfigSchema,
-  type GeminiWorkspaceConfig,
-  type GeminiWorkspaceConfigInput,
+  defaultGeminiSpaceConfig,
+  geminiSpaceConfigSchema,
+  type GeminiSpaceConfig,
+  type GeminiSpaceConfigInput,
 } from "./config-schema.js";
 import { expandHomePath } from "./path-utils.js";
 
-const geminiWorkspaceAuthConfigSchema = z.object({
+const geminiSpaceAuthConfigSchema = z.object({
   ownerToken: z.string().optional(),
   activityReadToken: z.string().optional(),
 }).passthrough();
 
-export type GeminiWorkspaceUserConfig = GeminiWorkspaceConfig;
-export type GeminiWorkspaceAuthConfig = z.infer<typeof geminiWorkspaceAuthConfigSchema>;
+export type GeminiSpaceUserConfig = GeminiSpaceConfig;
+export type GeminiSpaceAuthConfig = z.infer<typeof geminiSpaceAuthConfigSchema>;
 
-export interface GeminiWorkspaceFiles {
+export interface GeminiSpaceFiles {
   dir: string;
   configPath: string;
   authPath: string;
   configExists: boolean;
   authExists: boolean;
-  config: GeminiWorkspaceConfig;
-  auth: GeminiWorkspaceAuthConfig;
+  config: GeminiSpaceConfig;
+  auth: GeminiSpaceAuthConfig;
 }
 
-export interface GeminiWorkspaceConfigEdit {
+export interface GeminiSpaceConfigEdit {
   path: (string | number)[];
   value: unknown;
 }
 
-export function geminiWorkspaceConfigDir(env: NodeJS.ProcessEnv = process.env): string {
-  return resolve(expandHomePath(env.GEMINI_WORKSPACE_CONFIG_DIR ?? join(homedir(), ".gemini-workspace")));
+export function geminiSpaceConfigDir(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = env.GEMINI_SPACE_CONFIG_DIR ?? env.GEMINI_WORKSPACE_CONFIG_DIR;
+  if (explicit) {
+    return resolve(expandHomePath(explicit));
+  }
+  const preferred = join(homedir(), ".gemini-space");
+  const legacy = join(homedir(), ".gemini-workspace");
+  if (!existsSync(preferred) && existsSync(legacy)) {
+    return resolve(legacy);
+  }
+  return resolve(preferred);
 }
 
-export function geminiWorkspaceConfigPath(env: NodeJS.ProcessEnv = process.env): string {
-  return join(geminiWorkspaceConfigDir(env), "config.jsonc");
+export function geminiSpaceConfigPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(geminiSpaceConfigDir(env), "config.jsonc");
 }
 
-export function geminiWorkspaceAuthPath(env: NodeJS.ProcessEnv = process.env): string {
-  return join(geminiWorkspaceConfigDir(env), "auth.json");
+export function geminiSpaceAuthPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(geminiSpaceConfigDir(env), "auth.json");
 }
 
-export function loadGeminiWorkspaceFiles(env: NodeJS.ProcessEnv = process.env): GeminiWorkspaceFiles {
-  const dir = geminiWorkspaceConfigDir(env);
-  const configPath = geminiWorkspaceConfigPath(env);
-  const authPath = geminiWorkspaceAuthPath(env);
+export function loadGeminiSpaceFiles(env: NodeJS.ProcessEnv = process.env): GeminiSpaceFiles {
+  const dir = geminiSpaceConfigDir(env);
+  const configPath = geminiSpaceConfigPath(env);
+  const authPath = geminiSpaceAuthPath(env);
 
   const configExists = existsSync(configPath);
   const authExists = existsSync(authPath);
@@ -75,34 +84,34 @@ export function loadGeminiWorkspaceFiles(env: NodeJS.ProcessEnv = process.env): 
     authPath,
     configExists,
     authExists,
-    config: configExists ? readJsoncConfig(configPath) : defaultGeminiWorkspaceConfig(),
-    auth: authExists ? readJsonFile(authPath, geminiWorkspaceAuthConfigSchema) : {},
+    config: configExists ? readJsoncConfig(configPath) : defaultGeminiSpaceConfig(),
+    auth: authExists ? readJsonFile(authPath, geminiSpaceAuthConfigSchema) : {},
   };
 }
 
-export function writeGeminiWorkspaceConfig(
-  config: GeminiWorkspaceConfigInput,
+export function writeGeminiSpaceConfig(
+  config: GeminiSpaceConfigInput,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const filePath = geminiWorkspaceConfigPath(env);
-  const parsed = geminiWorkspaceConfigSchema.parse(config);
+  const filePath = geminiSpaceConfigPath(env);
+  const parsed = geminiSpaceConfigSchema.parse(config);
   atomicWrite(filePath, serializeConfig(parsed), 0o600);
   return filePath;
 }
 
-export function setGeminiWorkspaceConfigValue(
+export function setGeminiSpaceConfigValue(
   path: (string | number)[],
   value: WireInput,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  return setGeminiWorkspaceConfigValues([{ path, value }], env);
+  return setGeminiSpaceConfigValues([{ path, value }], env);
 }
 
-export function setGeminiWorkspaceConfigValues(
-  edits: GeminiWorkspaceConfigEdit[],
+export function setGeminiSpaceConfigValues(
+  edits: GeminiSpaceConfigEdit[],
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const files = loadGeminiWorkspaceFiles(env);
+  const files = loadGeminiSpaceFiles(env);
   const source = files.configExists
     ? readFileSync(files.configPath, "utf8")
     : serializeConfig(files.config);
@@ -119,13 +128,13 @@ export function setGeminiWorkspaceConfigValues(
   return files.configPath;
 }
 
-export function writeGeminiWorkspaceAuth(
-  auth: GeminiWorkspaceAuthConfig,
+export function writeGeminiSpaceAuth(
+  auth: GeminiSpaceAuthConfig,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const filePath = geminiWorkspaceAuthPath(env);
-  mkdirSync(geminiWorkspaceConfigDir(env), { recursive: true });
-  writeFileSync(filePath, `${JSON.stringify(geminiWorkspaceAuthConfigSchema.parse(auth), null, 2)}\n`, { mode: 0o600 });
+  const filePath = geminiSpaceAuthPath(env);
+  mkdirSync(geminiSpaceConfigDir(env), { recursive: true });
+  writeFileSync(filePath, `${JSON.stringify(geminiSpaceAuthConfigSchema.parse(auth), null, 2)}\n`, { mode: 0o600 });
   return filePath;
 }
 
@@ -137,34 +146,34 @@ export function generateActivityReadToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
-function readJsoncConfig(filePath: string): GeminiWorkspaceConfig {
+function readJsoncConfig(filePath: string): GeminiSpaceConfig {
   try {
     return parseJsoncConfig(readFileSync(filePath, "utf8"), filePath);
   } catch (error) {
-    if (error instanceof GeminiWorkspaceConfigFileError) throw error;
+    if (error instanceof GeminiSpaceConfigFileError) throw error;
     throw fileError("read", filePath, error);
   }
 }
 
-function parseJsoncConfig(source: string, filePath: string): GeminiWorkspaceConfig {
+function parseJsoncConfig(source: string, filePath: string): GeminiSpaceConfig {
   const errors: ParseError[] = [];
   const value = parse(source, errors, { allowTrailingComma: true });
 
   if (errors.length > 0) {
     const first = errors[0]!;
-    throw new GeminiWorkspaceConfigFileError(
+    throw new GeminiSpaceConfigFileError(
       `Unable to read ${filePath}: ${printParseErrorCode(first.error)} at offset ${first.offset}`,
     );
   }
 
   try {
-    return geminiWorkspaceConfigSchema.parse(value);
+    return geminiSpaceConfigSchema.parse(value);
   } catch (error) {
     throw fileError("read", filePath, error);
   }
 }
 
-function serializeConfig(config: GeminiWorkspaceConfig): string {
+function serializeConfig(config: GeminiSpaceConfig): string {
   return `${JSON.stringify(config, null, 2)}\n`;
 }
 
@@ -194,7 +203,7 @@ function readJsonFile<T>(filePath: string, schema: z.ZodType<T>): T {
 
 function fileError(action: "read", filePath: string, error: WireInput): Error {
   const reason = error instanceof Error ? error.message : String(error);
-  return new GeminiWorkspaceConfigFileError(`Unable to ${action} ${filePath}: ${reason}`);
+  return new GeminiSpaceConfigFileError(`Unable to ${action} ${filePath}: ${reason}`);
 }
 
-class GeminiWorkspaceConfigFileError extends Error {}
+class GeminiSpaceConfigFileError extends Error {}

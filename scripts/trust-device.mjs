@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Manage SSH-style trusted device public keys in ~/.gemini-workspace/authorized_devices.json.
+ * Manage SSH-style trusted device public keys in ~/.gemini-space/authorized_devices.json.
  *
  * Usage:
  *   node scripts/trust-device.mjs list
@@ -14,7 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const DEFAULT_PATH = path.join(os.homedir(), ".gemini-workspace", "authorized_devices.json");
+const DEFAULT_PATH = path.join(os.homedir(), ".gemini-space", "authorized_devices.json");
 
 function parseArgs(argv) {
   const args = { _: [] };

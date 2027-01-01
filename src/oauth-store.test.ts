@@ -13,7 +13,7 @@ const oauthConfig = {
   ownerToken: "test-owner-token-that-is-long-enough",
   accessTokenTtlSeconds: 3600,
   refreshTokenTtlSeconds: 2592000,
-  scopes: ["gemini-workspace"],
+  scopes: ["gemini-space"],
   allowedResourceUrls: ["https://tunnel.example.com/v1/mcp/tunnel_123"],
   allowedRedirectHosts: ["chatgpt.com"],
 };
@@ -47,7 +47,7 @@ test("refresh tokens without a resource are rejected when no alias is configured
 });
 
 async function stateDirFixture(t: TestContext, name: string): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "gemini-workspace-oauth-test-"));
+  const root = await mkdtemp(join(tmpdir(), "gemini-space-oauth-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
 
   return join(root, name);
@@ -101,14 +101,14 @@ function testPersistenceAndTokenHashing(stateDir: string): void {
     accessTokenHash: hashToken(accessToken),
     accessToken: {
       clientId: client.client_id,
-      scopes: ["gemini-workspace"],
+      scopes: ["gemini-space"],
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
       resource: mcpUrl.href,
     },
     refreshTokenHash: hashToken(refreshToken),
     refreshToken: {
       clientId: client.client_id,
-      scopes: ["gemini-workspace"],
+      scopes: ["gemini-space"],
       expiresAt: Math.floor(Date.now() / 1000) + 2592000,
       resource: mcpUrl.href,
     },
@@ -158,9 +158,9 @@ function testExpiredTokenCleanup(stateDir: string): void {
   const expiredAt = Math.floor(Date.now() / 1000) - 1;
   store.saveTokenPair({
     accessTokenHash: "expired-access-hash",
-    accessToken: { clientId: client.client_id, scopes: ["gemini-workspace"], expiresAt: expiredAt },
+    accessToken: { clientId: client.client_id, scopes: ["gemini-space"], expiresAt: expiredAt },
     refreshTokenHash: "expired-refresh-hash",
-    refreshToken: { clientId: client.client_id, scopes: ["gemini-workspace"], expiresAt: expiredAt },
+    refreshToken: { clientId: client.client_id, scopes: ["gemini-space"], expiresAt: expiredAt },
   });
   store.close();
 
@@ -185,7 +185,7 @@ function testTransactionalTokenRotation(stateDir: string): void {
     const expiresAt = Math.floor(Date.now() / 1000) + 3600;
     store.saveRefreshToken("old-refresh-hash", {
       clientId: client.client_id,
-      scopes: ["gemini-workspace"],
+      scopes: ["gemini-space"],
       expiresAt,
     });
 
@@ -193,9 +193,9 @@ function testTransactionalTokenRotation(stateDir: string): void {
       store.saveTokenPair(
         {
           accessTokenHash: "new-access-hash",
-          accessToken: { clientId: client.client_id, scopes: ["gemini-workspace"], expiresAt },
+          accessToken: { clientId: client.client_id, scopes: ["gemini-space"], expiresAt },
           refreshTokenHash: "new-refresh-hash",
-          refreshToken: { clientId: client.client_id, scopes: ["gemini-workspace"], expiresAt },
+          refreshToken: { clientId: client.client_id, scopes: ["gemini-space"], expiresAt },
         },
         "old-refresh-hash",
       ),
@@ -209,9 +209,9 @@ function testTransactionalTokenRotation(stateDir: string): void {
       store.saveTokenPair(
         {
           accessTokenHash: "losing-access-hash",
-          accessToken: { clientId: client.client_id, scopes: ["gemini-workspace"], expiresAt },
+          accessToken: { clientId: client.client_id, scopes: ["gemini-space"], expiresAt },
           refreshTokenHash: "losing-refresh-hash",
-          refreshToken: { clientId: client.client_id, scopes: ["gemini-workspace"], expiresAt },
+          refreshToken: { clientId: client.client_id, scopes: ["gemini-space"], expiresAt },
         },
         "old-refresh-hash",
       ),
@@ -245,7 +245,7 @@ async function testProviderRestartRotationAndRevocation(stateDir: string): Promi
     params: {
       redirectUri,
       codeChallenge: "challenge",
-      scopes: ["gemini-workspace"],
+      scopes: ["gemini-space"],
       resource: tunnelUrl,
     },
     expiresAtMs: Date.now() + 60_000,
@@ -289,14 +289,14 @@ async function testProviderRestartRotationAndRevocation(stateDir: string): Promi
     assert.equal(verified.resource?.href, tunnelUrl.href);
 
     await assert.rejects(
-      secondProvider.exchangeRefreshToken(client, issued.refresh_token, ["gemini-workspace"], mcpUrl),
+      secondProvider.exchangeRefreshToken(client, issued.refresh_token, ["gemini-space"], mcpUrl),
       InvalidGrantError,
     );
 
     const refreshed = await secondProvider.exchangeRefreshToken(
       client,
       issued.refresh_token,
-      ["gemini-workspace"],
+      ["gemini-space"],
       tunnelUrl,
     );
 
@@ -308,7 +308,7 @@ async function testProviderRestartRotationAndRevocation(stateDir: string): Promi
     assert.equal((await secondProvider.verifyAccessToken(inherited.access_token)).resource?.href, tunnelUrl.href);
 
     await assert.rejects(
-      secondProvider.exchangeRefreshToken(client, issued.refresh_token, ["gemini-workspace"], tunnelUrl),
+      secondProvider.exchangeRefreshToken(client, issued.refresh_token, ["gemini-space"], tunnelUrl),
       InvalidGrantError,
     );
 
@@ -317,7 +317,7 @@ async function testProviderRestartRotationAndRevocation(stateDir: string): Promi
 
     await secondProvider.revokeToken(client, { token: inherited.refresh_token });
     await assert.rejects(
-      secondProvider.exchangeRefreshToken(client, inherited.refresh_token, ["gemini-workspace"], tunnelUrl),
+      secondProvider.exchangeRefreshToken(client, inherited.refresh_token, ["gemini-space"], tunnelUrl),
       InvalidGrantError,
     );
   } finally {
@@ -331,7 +331,7 @@ async function testRefreshResourcePolicy(stateDir: string): Promise<void> {
 
   for (const [token, resource] of [["canonical", mcpUrl.href], ["missing", undefined]] as const) {
     store.saveRefreshToken(hashToken(token), {
-      clientId: client.client_id, scopes: ["gemini-workspace"],
+      clientId: client.client_id, scopes: ["gemini-space"],
       expiresAt: Math.floor(Date.now() / 1000) + 3600, resource,
     });
   }

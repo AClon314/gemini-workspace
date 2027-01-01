@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { AgyBridge } from "./agy-bridge.js";
-import { geminiWorkspaceConfigSchema } from "./config-schema.js";
+import { geminiSpaceConfigSchema } from "./config-schema.js";
 import type { ServerConfig } from "./config.js";
 import { SingleUserOAuthProvider } from "./oauth-provider.js";
 import { cleanGeminiToolSchema } from "./schema-clean.js";
@@ -44,14 +44,14 @@ test("schema cleaner strips Gemini-incompatible keywords and lowercases types", 
 });
 
 test("config schema enforces strict keys and defaults refreshTokenGraceSeconds to 300", () => {
-  const parsed = geminiWorkspaceConfigSchema.parse({
+  const parsed = geminiSpaceConfigSchema.parse({
     configVersion: 1,
     server: {
       host: "127.0.0.1",
       port: 7676,
       publicBaseUrl: "https://example.ts.net",
     },
-    storage: { stateDir: "~/.local/share/gemini-workspace" },
+    storage: { stateDir: "~/.local/share/gemini-space" },
   });
 
   assert.equal(parsed.oauth.refreshTokenGraceSeconds, 300);
@@ -63,7 +63,7 @@ test("config schema enforces strict keys and defaults refreshTokenGraceSeconds t
     "manage_task",
   ]);
   assert.throws(() =>
-    geminiWorkspaceConfigSchema.parse({
+    geminiSpaceConfigSchema.parse({
       configVersion: 1,
       node: { alias: null },
     }),
@@ -73,7 +73,7 @@ test("config schema enforces strict keys and defaults refreshTokenGraceSeconds t
 test(
   "end-to-end AGY MCP bridge: tools, PNG read, multi-subagent concurrency, 10s+ single-call hold, and session isolation",
   async (t: TestContext) => {
-    const root = await mkdtemp(join(tmpdir(), "gemini-workspace-agy-e2e-"));
+    const root = await mkdtemp(join(tmpdir(), "gemini-space-agy-e2e-"));
     t.after(() => rm(root, { recursive: true, force: true }));
 
     const stateDir = join(root, "state");
@@ -103,7 +103,7 @@ test(
         accessTokenTtlSeconds: 3600,
         refreshTokenTtlSeconds: 86400,
         refreshTokenGraceSeconds: 300,
-        scopes: ["gemini-workspace"],
+        scopes: ["gemini-space"],
         allowedResourceUrls: [],
         allowedRedirectHosts: ["localhost", "127.0.0.1"],
       },
@@ -169,7 +169,7 @@ test(
       params: {
         redirectUri: "http://127.0.0.1/callback",
         codeChallenge: "c",
-        scopes: ["gemini-workspace"],
+        scopes: ["gemini-space"],
         resource: mcpUrl,
       },
       expiresAtMs: Date.now() + 60_000,
@@ -410,7 +410,7 @@ test(
     });
     assert.equal(loginRes.status, 303);
     const cookie = loginRes.headers.get("set-cookie")?.split(";")[0] ?? "";
-    assert.match(cookie, /^gemini_workspace_web_session=/);
+    assert.match(cookie, /^gemini_space_web_session=/);
 
     const authWeb = await fetch(`${baseServerConfig.publicBaseUrl}/web/api/calls`, {
       headers: { cookie },
@@ -445,7 +445,7 @@ test(
 );
 
 test("deterministic agy 1.5.25 parity contracts: validation, read_file pagination, write/edit semantics, PTY & process-group kill", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "gemini-workspace-agy-contracts-"));
+  const root = await mkdtemp(join(tmpdir(), "gemini-space-agy-contracts-"));
   t.after(() => rm(root, { recursive: true, force: true }));
 
   const workspace = join(root, "ws");

@@ -1,5 +1,5 @@
 {
-  "name": "@gemini-workspace/gemini-pi-mode-ext",
+  "name": "@gemini-space/gemini-pi-mode-ext",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -12,7 +12,7 @@
     "prepare": "wxt prepare"
   },
   "dependencies": {
-    "@gemini-workspace/pi-mode-core": "workspace:*"
+    "@gemini-space/pi-mode-core": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^6.0.3",

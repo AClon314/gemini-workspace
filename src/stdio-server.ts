@@ -5,7 +5,7 @@ import { CodeModeManager, codeModeToolDefinitions } from "./code-mode.js";
 import type { ServerConfig } from "./config.js";
 import { callFastTool, fastToolDefinitions, isFastTool } from "./fast-tools.js";
 import { discoverLocalSkills, formatSkillsForInstructions } from "./skills.js";
-import { GEMINI_WORKSPACE_VERSION } from "./version.js";
+import { GEMINI_SPACE_VERSION } from "./version.js";
 
 /**
  * Tool annotations let a client decide whether a call needs interactive
@@ -75,7 +75,7 @@ export function createStdioMcpServer(options: StdioServerOptions): Server {
   });
 
   const server = new Server(
-    { name: "gemini-workspace", version: GEMINI_WORKSPACE_VERSION },
+    { name: "gemini-space", version: GEMINI_SPACE_VERSION },
     { capabilities: { tools: {} }, instructions },
   );
 

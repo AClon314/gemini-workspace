@@ -1,4 +1,4 @@
-package com.geminiworkspace.pioverlay.shizuku;
+package com.geminispace.pioverlay.shizuku;
 
 interface IShellUserService {
     void destroy() = 16777114;

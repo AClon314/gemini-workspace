@@ -1,6 +1,6 @@
-package com.geminiworkspace.pioverlay.data
+package com.geminispace.pioverlay.data
 
-import com.geminiworkspace.pioverlay.BuildConfig
+import com.geminispace.pioverlay.BuildConfig
 import org.json.JSONObject
 
 enum class CallStatus {

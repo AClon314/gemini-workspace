@@ -1,6 +1,6 @@
 # Gemini Pi Overlay E2E ADB 测试套件
 
-适用于 `android/gemini-pi-overlay`（`v0.3.0+`）及 `gemini-workspace` 后端 `/web/api/calls`、`/web/api/bindings` 契约的端到端测试脚本。无任何硬编码域名、密钥或个人路径，已通过 `gitleaks` 校验。
+适用于 `android/gemini-pi-overlay`（`v0.3.0+`）及 `gemini-space` 后端 `/web/api/calls`、`/web/api/bindings` 契约的端到端测试脚本。无任何硬编码域名、密钥或个人路径，已通过 `gitleaks` 校验。
 
 ## 目录结构
 
@@ -35,8 +35,8 @@ PI_OVERLAY_BEARER_TOKEN="<your-token>" \
 | 变量名 | 说明 | 默认值 |
 | :--- | :--- | :--- |
 | `PI_OVERLAY_ADB_SERIAL` | 真机无线/USB ADB 序列号 | 空（未设置则跳过 `device` 用例） |
-| `PI_OVERLAY_PACKAGE` | Overlay APK 包名 | `com.geminiworkspace.geminitrace` |
-| `PI_OVERLAY_SERVER_URL` | `gemini-workspace` 服务地址 | `http://127.0.0.1:7676` |
+| `PI_OVERLAY_PACKAGE` | Overlay APK 包名 | `com.geminispace.geminitrace` |
+| `PI_OVERLAY_SERVER_URL` | `gemini-space` 服务地址 | `http://127.0.0.1:7676` |
 | `PI_OVERLAY_BEARER_TOKEN` | 只读 Bearer Token（切勿提交到 git） | 空 |
 
 ## 备注

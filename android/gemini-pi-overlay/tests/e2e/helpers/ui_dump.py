@@ -11,7 +11,7 @@ from helpers.geometry import Rect, parse_bounds
 
 GEMINI_PACKAGE = "com.google.android.googlequicksearchbox"
 GEMINI_LAUNCHER_PACKAGE = "com.google.android.apps.bard"
-OVERLAY_PACKAGE_DEFAULT = "com.geminiworkspace.geminitrace"
+OVERLAY_PACKAGE_DEFAULT = "com.geminispace.geminitrace"
 
 # Verified Gemini Robin resource IDs (requires flagIncludeNotImportantViews in AccessibilityService)
 IDS = {

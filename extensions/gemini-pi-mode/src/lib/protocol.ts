@@ -3,7 +3,7 @@ import type {
   FetchCallsParams,
   OpenEventStreamParams,
   SseFrame,
-} from "@gemini-workspace/pi-mode-core";
+} from "@gemini-space/pi-mode-core";
 
 export const STORAGE_KEY = "gw_pi_mode_config";
 export const SSE_PORT_NAME = "gw-pi-sse";

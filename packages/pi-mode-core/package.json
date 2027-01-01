@@ -1,5 +1,5 @@
 {
-  "name": "@gemini-workspace/pi-mode-core",
+  "name": "@gemini-space/pi-mode-core",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -12,7 +12,7 @@
     }
   },
   "dependencies": {
-    "@gemini-workspace/i18n": "workspace:*"
+    "@gemini-space/i18n": "workspace:*"
   },
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",

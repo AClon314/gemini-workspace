@@ -1,4 +1,4 @@
-package com.geminiworkspace.pioverlay.service
+package com.geminispace.pioverlay.service
 
 import android.accessibilityservice.AccessibilityService
 import android.content.res.Configuration
@@ -6,12 +6,12 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
-import com.geminiworkspace.pioverlay.data.ActivityStreamClient
-import com.geminiworkspace.pioverlay.data.CallStatus
-import com.geminiworkspace.pioverlay.data.ConfigStore
-import com.geminiworkspace.pioverlay.data.I18n
-import com.geminiworkspace.pioverlay.data.StreamUiState
-import com.geminiworkspace.pioverlay.data.TraceBinding
+import com.geminispace.pioverlay.data.ActivityStreamClient
+import com.geminispace.pioverlay.data.CallStatus
+import com.geminispace.pioverlay.data.ConfigStore
+import com.geminispace.pioverlay.data.I18n
+import com.geminispace.pioverlay.data.StreamUiState
+import com.geminispace.pioverlay.data.TraceBinding
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -207,7 +207,7 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun onAnchorUpdated(anchor: ViewportAnchor, cfg: com.geminiworkspace.pioverlay.data.PiOverlayConfig) {
+    private fun onAnchorUpdated(anchor: ViewportAnchor, cfg: com.geminispace.pioverlay.data.PiOverlayConfig) {
         if (anchor.isStreaming && !wasStreaming) {
             // Snapshot highest call ID before this turn starts so only calls triggered during this turn get bound & shown
             streamingBaselineMaxCallId = streamClient.state.value.calls

@@ -1,4 +1,4 @@
-"""Minimal stdlib HTTP client for gemini-workspace activity & binding APIs."""
+"""Minimal stdlib HTTP client for gemini-space activity & binding APIs."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-package com.geminiworkspace.pioverlay.ui
+package com.geminispace.pioverlay.ui
 
 import android.app.Activity
 import android.content.ClipData
@@ -25,13 +25,13 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
-import com.geminiworkspace.pioverlay.data.ActivityStreamClient
-import com.geminiworkspace.pioverlay.data.ConfigStore
-import com.geminiworkspace.pioverlay.data.DeviceKeyAuth
-import com.geminiworkspace.pioverlay.data.I18n
-import com.geminiworkspace.pioverlay.data.PiOverlayConfig
-import com.geminiworkspace.pioverlay.service.GeminiFocusAccessibilityService
-import com.geminiworkspace.pioverlay.shizuku.ShizukuHelper
+import com.geminispace.pioverlay.data.ActivityStreamClient
+import com.geminispace.pioverlay.data.ConfigStore
+import com.geminispace.pioverlay.data.DeviceKeyAuth
+import com.geminispace.pioverlay.data.I18n
+import com.geminispace.pioverlay.data.PiOverlayConfig
+import com.geminispace.pioverlay.service.GeminiFocusAccessibilityService
+import com.geminispace.pioverlay.shizuku.ShizukuHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

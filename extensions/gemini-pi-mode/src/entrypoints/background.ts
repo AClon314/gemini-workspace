@@ -45,7 +45,7 @@ export default defineBackground(() => {
         await offscreen.createDocument({
           url: "offscreen.html",
           reasons: ["WORKERS"],
-          justification: "Maintain persistent local SSE connection to Gemini Workspace activity stream.",
+          justification: "Maintain persistent local SSE connection to Gemini Space activity stream.",
         });
         return true;
       } catch (err) {

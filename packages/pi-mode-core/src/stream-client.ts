@@ -97,7 +97,7 @@ export class ActivityStreamClient {
         this.store.setConnectionState("unauthorized", errorMessage(err, `Auth failed (${status})`));
         return;
       }
-      this.store.setConnectionState("error", errorMessage(err, "Unable to reach Gemini Workspace server."));
+      this.store.setConnectionState("error", errorMessage(err, "Unable to reach Gemini Space server."));
       this.scheduleReconnect(gen);
       return;
     }

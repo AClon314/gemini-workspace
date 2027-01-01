@@ -1,4 +1,4 @@
-package com.geminiworkspace.pioverlay.data
+package com.geminispace.pioverlay.data
 
 import android.content.Context
 import androidx.core.content.edit

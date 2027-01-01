@@ -1,4 +1,4 @@
-package com.geminiworkspace.pioverlay.service
+package com.geminispace.pioverlay.service
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -15,11 +15,11 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
-import com.geminiworkspace.pioverlay.data.CallStatus
-import com.geminiworkspace.pioverlay.data.SessionClusterer
-import com.geminiworkspace.pioverlay.data.StreamUiState
-import com.geminiworkspace.pioverlay.ui.OverlayViewBuilder
-import com.geminiworkspace.pioverlay.ui.TraceScope
+import com.geminispace.pioverlay.data.CallStatus
+import com.geminispace.pioverlay.data.SessionClusterer
+import com.geminispace.pioverlay.data.StreamUiState
+import com.geminispace.pioverlay.ui.OverlayViewBuilder
+import com.geminispace.pioverlay.ui.TraceScope
 import kotlin.math.abs
 
 /**
@@ -416,37 +416,23 @@ class OverlayController(
         } else {
             (container.width.takeIf { it > 0 } ?: dp(80)) to (container.height.takeIf { it > 0 } ?: dp(48))
         }
-        val anchorRect = anchor.anchorRect
-        val slotRect = anchor.actionBarSlotRect
         val topBarSlot = anchor.topBarSlotRect
         val desiredTop: Int
         val desiredEndMargin: Int
         val desiredMaxPillWidthPx: Int?
         var clipToSafeViewport = true
 
-        when {
-            anchor.anchorMode == AnchorMode.ACTION_BAR_INLINE && slotRect != null -> {
-                desiredTop = slotRect.centerY() - (viewHeight / 2)
-                desiredEndMargin = (screenWidth - slotRect.right + dp(4)).coerceAtLeast(dp(8))
-                desiredMaxPillWidthPx = (slotRect.width() - dp(8)).coerceAtLeast(dp(72))
-            }
-            topBarSlot != null -> {
-                // Dock cleanly inside Gemini's empty TopBar slot (between model title and right icons) — zero overlap with AI answer text
-                desiredTop = topBarSlot.centerY() - (viewHeight / 2)
-                desiredEndMargin = (screenWidth - topBarSlot.right).coerceAtLeast(dp(12))
-                desiredMaxPillWidthPx = (topBarSlot.width() - dp(4)).coerceAtLeast(dp(72))
-                clipToSafeViewport = false
-            }
-            anchorRect != null && anchor.anchorMode == AnchorMode.MESSAGE_TURN_BOTTOM -> {
-                desiredTop = (anchorRect.bottom - viewHeight - dp(6)).coerceAtLeast(anchorRect.top + dp(4))
-                desiredEndMargin = (screenWidth - anchorRect.right).coerceAtLeast(dp(12))
-                desiredMaxPillWidthPx = null
-            }
-            else -> {
-                desiredTop = safeVp.top + dp(8)
-                desiredEndMargin = dp(16)
-                desiredMaxPillWidthPx = null
-            }
+        // Always keep the history pill pinned cleanly in the top-right (TopBar slot or safeViewport top-right),
+        // never following the bottom-of-answer action bar.
+        if (topBarSlot != null) {
+            desiredTop = topBarSlot.centerY() - (viewHeight / 2)
+            desiredEndMargin = (screenWidth - topBarSlot.right).coerceAtLeast(dp(12))
+            desiredMaxPillWidthPx = (topBarSlot.width() - dp(4)).coerceAtLeast(dp(72))
+            clipToSafeViewport = false
+        } else {
+            desiredTop = safeVp.top + dp(8)
+            desiredEndMargin = dp(16)
+            desiredMaxPillWidthPx = null
         }
 
         if (desiredMaxPillWidthPx != lastPillMaxWidthPx) {

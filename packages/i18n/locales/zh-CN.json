@@ -18,7 +18,7 @@
   "auth.device.section_title": "设备公钥认证 (类似 SSH)",
   "auth.device.key_info": "Key ID: {keyId} (ECDSA P-256 · AndroidKeyStore)\n自动使用本机硬件密钥免密认证。",
   "auth.device.keystore_error": "Keystore 密钥库初始化失败。",
-  "auth.device.copied": "已复制公钥 (Key ID: {keyId})，添加到 ~/.gemini-workspace/authorized_devices.json 即可。",
+  "auth.device.copied": "已复制公钥 (Key ID: {keyId})，添加到 ~/.gemini-space/authorized_devices.json 即可。",
   "auth.device.unauthorized": "设备未授权 (Key ID: {keyId})",
   "auth.device.verify_failed": "设备签名验证失败 (HTTP {code})",
   "auth.device.server_unsupported": "服务端尚未启用设备公钥认证，请先重启服务端。",

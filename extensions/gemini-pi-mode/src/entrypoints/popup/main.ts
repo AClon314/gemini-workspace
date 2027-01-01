@@ -2,7 +2,7 @@ import {
   DEFAULT_PI_MODE_CONFIG,
   normalizeServerUrl,
   type PiModeConfig,
-} from "@gemini-workspace/pi-mode-core";
+} from "@gemini-space/pi-mode-core";
 import { browser } from "wxt/browser";
 import {
   STORAGE_KEY,

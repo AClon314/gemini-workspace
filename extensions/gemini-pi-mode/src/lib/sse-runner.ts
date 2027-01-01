@@ -6,7 +6,7 @@ import {
   type FetchCallsParams,
   type OpenEventStreamParams,
   type SseFrame,
-} from "@gemini-workspace/pi-mode-core";
+} from "@gemini-space/pi-mode-core";
 
 export interface FetchSseHandlers {
   onOpen(): void;

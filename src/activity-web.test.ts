@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import express from "express";
 import { ActivityStore } from "./activity-store.js";
-import { createActivityWebRouter, WORKSPACE_WEB_PATH } from "./activity-web.js";
+import { createActivityWebRouter, SPACE_WEB_PATH } from "./activity-web.js";
 
 function createTempDir(): string {
   return mkdtempSync(join(tmpdir(), "gw-activity-test-"));
@@ -74,7 +74,7 @@ test("Activity web API enforces read-only token separation, rejects query tokens
 
   const app = express();
   app.use(
-    WORKSPACE_WEB_PATH,
+    SPACE_WEB_PATH,
     createActivityWebRouter({
       ownerToken,
       activityReadToken: readToken,
@@ -89,7 +89,7 @@ test("Activity web API enforces read-only token separation, rejects query tokens
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });
   const port = (server.address() as AddressInfo).port;
-  const baseUrl = `http://127.0.0.1:${port}${WORKSPACE_WEB_PATH}`;
+  const baseUrl = `http://127.0.0.1:${port}${SPACE_WEB_PATH}`;
 
   try {
     // 1. Unauthenticated -> 401

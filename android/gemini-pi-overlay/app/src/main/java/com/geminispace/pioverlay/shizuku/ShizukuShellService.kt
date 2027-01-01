@@ -1,4 +1,4 @@
-package com.geminiworkspace.pioverlay.shizuku
+package com.geminispace.pioverlay.shizuku
 
 import android.content.Context
 import androidx.annotation.Keep

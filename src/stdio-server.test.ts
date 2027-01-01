@@ -31,7 +31,7 @@ function buildConfig(root: string, codeModeEnabled: boolean): ServerConfig {
       accessTokenTtlSeconds: 3600,
       refreshTokenTtlSeconds: 86_400,
       refreshTokenGraceSeconds: 300,
-      scopes: ["gemini-workspace"],
+      scopes: ["gemini-space"],
       allowedResourceUrls: [],
       allowedRedirectHosts: ["localhost", "127.0.0.1"],
     },
@@ -70,7 +70,7 @@ function buildConfig(root: string, codeModeEnabled: boolean): ServerConfig {
 }
 
 async function startStdioHarness(codeModeEnabled: boolean): Promise<StdioHarness> {
-  const root = await mkdtemp(join(tmpdir(), "gemini-workspace-stdio-"));
+  const root = await mkdtemp(join(tmpdir(), "gemini-space-stdio-"));
   const config = buildConfig(root, codeModeEnabled);
   await mkdir(config.agy.workspace, { recursive: true });
   await mkdir(config.agy.agyHome, { recursive: true, mode: 0o700 });

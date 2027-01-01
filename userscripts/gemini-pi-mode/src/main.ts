@@ -10,7 +10,7 @@ import {
   type PlatformAdapter,
   type SseStreamCallbacks,
   type SseStreamHandle,
-} from "@gemini-workspace/pi-mode-core";
+} from "@gemini-space/pi-mode-core";
 
 const STORAGE_KEY = "gw_pi_mode_config";
 

@@ -1,11 +1,11 @@
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import type { LoggingConfig } from "./logger.js";
 import type { OAuthConfig } from "./oauth-provider.js";
 import { expandHomePath } from "./path-utils.js";
 import { canonicalScopes } from "./oauth-provider.js";
-import { loadGeminiWorkspaceFiles } from "./user-config.js";
+import { loadGeminiSpaceFiles } from "./user-config.js";
 
 export interface AgyBridgeConfig {
   bin: string;
@@ -26,6 +26,7 @@ export interface ServerConfig {
   host: string;
   port: number;
   listenPort: number;
+  hostLabel: string;
   oauth: OAuthConfig;
   allowedHosts: string[];
   publicBaseUrl: string;
@@ -47,20 +48,22 @@ export interface ServerConfig {
 }
 
 export function resolveDefaultAgyBin(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.GEMINI_WORKSPACE_AGY_BIN?.trim()) {
-    return resolve(expandHomePath(env.GEMINI_WORKSPACE_AGY_BIN));
+  const override = env.GEMINI_SPACE_AGY_BIN ?? env.GEMINI_WORKSPACE_AGY_BIN;
+  if (override?.trim()) {
+    return resolve(expandHomePath(override));
   }
   return join(homedir(), ".local", "bin", "agy");
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const files = loadGeminiWorkspaceFiles(env);
+  const files = loadGeminiSpaceFiles(env);
   const stored = files.config;
   const stateDir = resolve(expandHomePath(stored.storage.stateDir));
   const host = stored.server.host;
   const port = stored.server.port;
-  const listenPortOverride = env.GEMINI_WORKSPACE_LISTEN_PORT;
+  const listenPortOverride = env.GEMINI_SPACE_LISTEN_PORT ?? env.GEMINI_WORKSPACE_LISTEN_PORT;
   const listenPort = listenPortOverride !== undefined ? parseListenPort(listenPortOverride) : port;
+  const hostLabel = (env.GEMINI_SPACE_HOST_LABEL ?? stored.server.label ?? hostname()).trim() || hostname();
 
   const publicBaseUrl = parsePublicBaseUrl(
     stored.server.publicBaseUrl ?? localPublicBaseUrl(host, port),
@@ -76,10 +79,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   ];
 
   const workspace = resolve(
-    expandHomePath(env.GEMINI_WORKSPACE_AGY_WORKSPACE ?? stored.agy.workspace),
+    expandHomePath(env.GEMINI_SPACE_AGY_WORKSPACE ?? env.GEMINI_WORKSPACE_AGY_WORKSPACE ?? stored.agy.workspace),
   );
   const agyHome = resolve(
-    expandHomePath(env.GEMINI_WORKSPACE_AGY_HOME ?? stored.agy.agyHome ?? join(stateDir, "agy-home")),
+    expandHomePath(env.GEMINI_SPACE_AGY_HOME ?? env.GEMINI_WORKSPACE_AGY_HOME ?? stored.agy.agyHome ?? join(stateDir, "agy-home")),
   );
   const agyBin = stored.agy.bin
     ? resolve(expandHomePath(stored.agy.bin))
@@ -91,9 +94,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     host,
     port,
     listenPort,
+    hostLabel,
     oauth: {
       ownerToken: parseRequiredSecret(
-        env.GEMINI_WORKSPACE_OAUTH_OWNER_TOKEN ?? files.auth.ownerToken,
+        env.GEMINI_SPACE_OAUTH_OWNER_TOKEN ?? env.GEMINI_WORKSPACE_OAUTH_OWNER_TOKEN ?? files.auth.ownerToken,
       ),
       accessTokenTtlSeconds: stored.oauth.accessTokenTtlSeconds,
       refreshTokenTtlSeconds: stored.oauth.refreshTokenTtlSeconds,
@@ -108,14 +112,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       bin: agyBin,
       workspace,
       agyHome,
-      modelId: env.GEMINI_WORKSPACE_AGY_MODEL ?? stored.agy.modelId,
+      modelId: env.GEMINI_SPACE_AGY_MODEL ?? env.GEMINI_WORKSPACE_AGY_MODEL ?? stored.agy.modelId,
       wireProtocol: stored.agy.wireProtocol,
       holdMs: stored.agy.holdMs,
       callTimeoutMs: stored.agy.callTimeoutMs,
       maxTurnsPerSession: stored.agy.maxTurnsPerSession,
       sessionIdleTtlMs: stored.agy.sessionIdleTtlMs,
-      exposedTools: env.GEMINI_WORKSPACE_AGY_TOOLS
-        ? env.GEMINI_WORKSPACE_AGY_TOOLS.split(",").map((s) => s.trim()).filter(Boolean)
+      exposedTools: (env.GEMINI_SPACE_AGY_TOOLS ?? env.GEMINI_WORKSPACE_AGY_TOOLS)
+        ? (env.GEMINI_SPACE_AGY_TOOLS ?? env.GEMINI_WORKSPACE_AGY_TOOLS)!.split(",").map((s) => s.trim()).filter(Boolean)
         : stored.agy.exposedTools,
     },
     skills: {
@@ -123,9 +127,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       paths: stored.skills.paths,
     },
     codeMode: {
-      enabled: env.GEMINI_WORKSPACE_CODE_MODE === "0"
+      enabled: (env.GEMINI_SPACE_CODE_MODE ?? env.GEMINI_WORKSPACE_CODE_MODE) === "0"
         ? false
-        : env.GEMINI_WORKSPACE_CODE_MODE === "1"
+        : (env.GEMINI_SPACE_CODE_MODE ?? env.GEMINI_WORKSPACE_CODE_MODE) === "1"
           ? true
           : stored.codeMode.enabled,
     },
@@ -138,7 +142,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       storageRetentionDays: stored.activity.storageRetentionDays,
       clientWindowDays: stored.activity.clientWindowDays,
       readToken: parseOptionalSecret(
-        env.GEMINI_WORKSPACE_ACTIVITY_READ_TOKEN ?? files.auth.activityReadToken,
+        env.GEMINI_SPACE_ACTIVITY_READ_TOKEN ?? env.GEMINI_WORKSPACE_ACTIVITY_READ_TOKEN ?? files.auth.activityReadToken,
       ),
       allowedOrigins: Array.from(new Set(stored.activity.allowedOrigins.map((o) => o.trim()).filter(Boolean))),
       eventBufferSize: stored.activity.eventBufferSize,
@@ -167,7 +171,7 @@ function normalizeAllowedHosts(hosts: string[]): string[] {
 function parseRequiredSecret(value: string | undefined): string {
   const secret = value?.trim();
   if (!secret) {
-    throw new Error("OAuth owner token is required. Run: gemini-workspace init");
+    throw new Error("OAuth owner token is required. Run: gemini-space init");
   }
   if (secret.length < 16) {
     throw new Error("OAuth owner token must be at least 16 characters long.");

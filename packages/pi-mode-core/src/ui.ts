@@ -1,4 +1,4 @@
-import { createI18n, normalizeLocale } from "@gemini-workspace/i18n";
+import { createI18n, normalizeLocale } from "@gemini-space/i18n";
 import {
   PI_MODE_INLINE_ATTR,
   PI_MODE_OVERLAY_ID,
@@ -374,7 +374,7 @@ function renderDrawer(state: PiModeState, cluster: SubagentClusterSummary): stri
     : visibleCalls.map((call) => renderCallCard(call, state.selectedCallId === call.id)).join("");
 
   return `
-    <aside class="gw-drawer" role="complementary" aria-label="Gemini Workspace Trace Drawer">
+    <aside class="gw-drawer" role="complementary" aria-label="Gemini Space Trace Drawer">
       <div class="gw-drawer-header">
         <div class="gw-drawer-title-wrap">
           <h2 class="gw-drawer-title">${esc(createI18n(normalizeLocale(typeof navigator !== "undefined" ? navigator.language : "en")).t("web.drawer.title"))}</h2>
@@ -410,7 +410,7 @@ function renderConnectionBanner(state: PiModeState): string {
   if (state.connectionState === "error" || state.connectionState === "reconnecting") {
     return `
       <div class="gw-banner err">
-        <div class="gw-banner-title">${state.connectionState === "reconnecting" ? "Reconnecting to Gemini Workspace…" : "Connection Interrupted"}</div>
+        <div class="gw-banner-title">${state.connectionState === "reconnecting" ? "Reconnecting to Gemini Space…" : "Connection Interrupted"}</div>
         <div class="gw-banner-desc">${esc(state.lastError ?? `Trying ${state.config.serverUrl}`)}</div>
         <div class="gw-banner-actions">
           <button class="gw-pill-btn" data-action="retry-connect">Retry now</button>
@@ -523,7 +523,7 @@ function renderSettingsModal(config: PiModeConfig): string {
       <form class="gw-modal" data-form="settings">
         <h3>${esc(createI18n(normalizeLocale(typeof navigator !== "undefined" ? navigator.language : "en")).t("web.settings.title"))}</h3>
         <div class="gw-field">
-          <label for="gw-server-url">Gemini Workspace Server URL</label>
+          <label for="gw-server-url">Gemini Space Server URL</label>
           <input id="gw-server-url" class="gw-input" name="serverUrl" type="url" value="${esc(config.serverUrl)}" placeholder="http://127.0.0.1:7676" required />
           <div class="gw-presets">
             <button type="button" class="gw-pill-btn" data-action="preset-url" data-url="http://127.0.0.1:7676">Prod :7676</button>

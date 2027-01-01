@@ -43,7 +43,7 @@ SAMPLE_ROBIN_DUMP = f"""<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
   </node>
   <node package="{GEMINI_PACKAGE}" class="android.view.ViewGroup" resource-id="{IDS['chat_footer']}" bounds="[0,2110][1080,2376]" />
   <node package="{GEMINI_PACKAGE}" class="android.view.ViewGroup" resource-id="{IDS['drawer_container']}" bounds="[0,0][860,2376]">
-    <node package="{GEMINI_PACKAGE}" class="android.view.ViewGroup" resource-id="{GEMINI_PACKAGE}:id/thread_item_1" text="Gemini Workspace 使用情况查询" bounds="[40,320][820,440]" />
+    <node package="{GEMINI_PACKAGE}" class="android.view.ViewGroup" resource-id="{GEMINI_PACKAGE}:id/thread_item_1" text="Gemini Space 使用情况查询" bounds="[40,320][820,440]" />
   </node>
   <node package="{OVERLAY_PACKAGE_DEFAULT}" class="android.widget.LinearLayout" text="3 cmd" bounds="[560,1820][890,1890]" />
 </hierarchy>UI hierchary dumped to: /dev/tty
@@ -55,8 +55,8 @@ SAMPLE_DUMPSYS_WINDOW = """
     mAttrs={(0,0)(1x1) gr=TOP START CENTER ty=ACCESSIBILITY_OVERLAY fmt=TRANSLUCENT}
     mViewVisibility=0x0 mHaveFrame=true mObscured=false
     Frames: parent=[0,120][1080,2376] frame=[0,120][1,121] last=[0,120][1,121]
-  Window #11 Window{def u0 com.geminiworkspace.geminitrace}:
-    mOwnerUid=10617 showForAllUsers=false package=com.geminiworkspace.geminitrace appop=CREATE_ACCESSIBILITY_OVERLAY
+  Window #11 Window{def u0 com.geminispace.geminitrace}:
+    mOwnerUid=10617 showForAllUsers=false package=com.geminispace.geminitrace appop=CREATE_ACCESSIBILITY_OVERLAY
     mAttrs={(275,165)(wrapxwrap) gr=TOP END CENTER layoutInDisplayCutoutMode=shortEdges ty=ACCESSIBILITY_OVERLAY fmt=TRANSLUCENT}
     mViewVisibility=0x0 mHaveFrame=true mObscured=false
     Frames: parent=[0,0][1080,2376] display=[-100000,-100000][100000,100000] frame=[472,165][805,238] last=[472,165][805,238]

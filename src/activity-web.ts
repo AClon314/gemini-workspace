@@ -3,8 +3,8 @@ import express, { type Request, type Response, type Router } from "express";
 import type { ActivityEvent, ActivityStore } from "./activity-store.js";
 import { DeviceAuthManager } from "./device-auth.js";
 
-export const WORKSPACE_WEB_PATH = "/web";
-const SESSION_COOKIE = "gemini_workspace_web_session";
+export const SPACE_WEB_PATH = "/web";
+const SESSION_COOKIE = "gemini_space_web_session";
 const SESSION_TTL_MS = 12 * 60 * 60 * 1_000;
 const LOGIN_WINDOW_MS = 15 * 60 * 1_000;
 const MAX_FAILED_LOGINS = 10;
@@ -127,9 +127,9 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     const secureAttr = isHttpsRequest(req) ? "; Secure" : "";
     res.setHeader(
       "Set-Cookie",
-      `${SESSION_COOKIE}=${sessionToken}; HttpOnly; SameSite=Strict; Path=${WORKSPACE_WEB_PATH}; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${secureAttr}`,
+      `${SESSION_COOKIE}=${sessionToken}; HttpOnly; SameSite=Strict; Path=${SPACE_WEB_PATH}; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${secureAttr}`,
     );
-    res.redirect(303, `${WORKSPACE_WEB_PATH}/`);
+    res.redirect(303, `${SPACE_WEB_PATH}/`);
   });
 
   router.post("/logout", (req, res) => {
@@ -137,9 +137,9 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     if (token) webSessions.delete(token);
     res.setHeader(
       "Set-Cookie",
-      `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=${WORKSPACE_WEB_PATH}; Max-Age=0`,
+      `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=${SPACE_WEB_PATH}; Max-Age=0`,
     );
-    res.redirect(303, `${WORKSPACE_WEB_PATH}/`);
+    res.redirect(303, `${SPACE_WEB_PATH}/`);
   });
 
   router.options(["/api/calls", "/api/events", "/api/bindings"], (req, res) => {
@@ -399,7 +399,7 @@ function renderLoginHtml(error?: string): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Gemini Workspace Activity</title>
+  <title>Gemini Space Activity</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #0b1120; color: #e2e8f0; }
     main { max-width: 400px; margin: 14vh auto; padding: 28px; background: #111827; border: 1px solid #1f2937; border-radius: 14px; }
@@ -412,10 +412,10 @@ function renderLoginHtml(error?: string): string {
 </head>
 <body>
   <main>
-    <h1>Gemini Workspace AGY Activity</h1>
+    <h1>Gemini Space AGY Activity</h1>
     <p>Enter your owner password to inspect recent Gemini MCP sessions and tool calls.</p>
     ${error ? `<div class="err">${esc(error)}</div>` : ""}
-    <form method="post" action="${WORKSPACE_WEB_PATH}/login">
+    <form method="post" action="${SPACE_WEB_PATH}/login">
       <input type="password" name="owner_token" placeholder="Owner password" autofocus required />
       <button type="submit">Sign in</button>
     </form>
@@ -431,11 +431,11 @@ function renderDashboardHtml(data: {
   calls: ReturnType<ActivityStore["listCalls"]>;
 }): string {
   const sessionChips = [
-    `<a class="chip ${!data.selectedSession ? "active" : ""}" href="${WORKSPACE_WEB_PATH}/">All (${data.sessions.reduce((n, s) => n + s.callCount, 0)})</a>`,
+    `<a class="chip ${!data.selectedSession ? "active" : ""}" href="${SPACE_WEB_PATH}/">All (${data.sessions.reduce((n, s) => n + s.callCount, 0)})</a>`,
     ...data.sessions.map((s) => {
       const active = data.selectedSession === s.mcpSessionId ? "active" : "";
       const short = s.mcpSessionId === "stateless" ? "stateless" : s.mcpSessionId.slice(0, 8);
-      return `<a class="chip ${active}" href="${WORKSPACE_WEB_PATH}/?session=${encodeURIComponent(s.mcpSessionId)}">${esc(short)} (${s.callCount}${s.runningCount ? ` · ${s.runningCount} run` : ""}${s.errorCount ? ` · ${s.errorCount} err` : ""})</a>`;
+      return `<a class="chip ${active}" href="${SPACE_WEB_PATH}/?session=${encodeURIComponent(s.mcpSessionId)}">${esc(short)} (${s.callCount}${s.runningCount ? ` · ${s.runningCount} run` : ""}${s.errorCount ? ` · ${s.errorCount} err` : ""})</a>`;
     }),
   ].join("");
 
@@ -466,7 +466,7 @@ function renderDashboardHtml(data: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Gemini Workspace AGY Activity</title>
+  <title>Gemini Space AGY Activity</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #0b1120; color: #e2e8f0; }
     header { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; border-bottom: 1px solid #1f2937; background: #0f172a; }
@@ -495,11 +495,11 @@ function renderDashboardHtml(data: {
 </head>
 <body>
   <header>
-    <h1>Gemini Workspace AGY Bridge · Activity</h1>
+    <h1>Gemini Space AGY Bridge · Activity</h1>
     <div class="hdr-right">
       <span>Live AGY sessions: <strong>${data.activeSessions}</strong></span>
-      <a class="btn" href="${WORKSPACE_WEB_PATH}/${data.selectedSession ? `?session=${encodeURIComponent(data.selectedSession)}` : ""}">Refresh</a>
-      <form method="post" action="${WORKSPACE_WEB_PATH}/logout" style="margin:0"><button class="btn" type="submit">Sign out</button></form>
+      <a class="btn" href="${SPACE_WEB_PATH}/${data.selectedSession ? `?session=${encodeURIComponent(data.selectedSession)}` : ""}">Refresh</a>
+      <form method="post" action="${SPACE_WEB_PATH}/logout" style="margin:0"><button class="btn" type="submit">Sign out</button></form>
     </div>
   </header>
   <div class="container">

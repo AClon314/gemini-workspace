@@ -1,8 +1,8 @@
-# Gemini Workspace
+# Gemini Space
 
 **[English](./README.md) · [简体中文](./README.zh-CN.md)**
 
-[![CI](https://github.com/cunninghamcard-bit/gemini-workspace/actions/workflows/ci.yml/badge.svg)](https://github.com/cunninghamcard-bit/gemini-workspace/actions/workflows/ci.yml)
+[![CI](https://github.com/cunninghamcard-bit/gemini-space/actions/workflows/ci.yml/badge.svg)](https://github.com/cunninghamcard-bit/gemini-space/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >= 22.19](https://img.shields.io/badge/node-%3E%3D22.19-339933.svg)](https://nodejs.org)
 
@@ -10,7 +10,7 @@
 
 ---
 
-## 为什么要做 Gemini Workspace？
+## 为什么要做 Gemini Space？
 
 市面上现有的本地编码 MCP 服务（如 `Desktop Commander`、`DevSpace`、`Filesystem MCP`）大多是按 ChatGPT / Codex（`exec_command`、`write_stdin`、`apply_patch`、`open_workspace`）或 Claude Code 的工具形态设计的。当你把它们挂进**网页版 Gemini（`gemini.google.com` → Custom Connectors）**时，会撞上两堵墙：
 
@@ -20,7 +20,7 @@
    - **单次调用约 60 秒硬超时 & 不支持 MCP `Tasks`**：Gemini 网页端虽然握手声明 `2025-11-25` 协议，但实际不带 `tasks` 能力，一轮结束后也不会因服务端推送通知自动唤醒；任何单次调用超过 ~60 秒就会报 `MCP request timed out (DEADLINE_EXCEEDED)`。
    - **Gemini Task 多子代理并发竞争**：在网页版 **Gemini Task** 模式下，云端会同时派出多个 Subagent 并发连接 `/mcp`（云端原生 Subagent 本身没有本地文件权限，全靠调这个 MCP 干活）。如果没有按会话隔离任务队列、没有做 Refresh Token 并发轮换防抖，多个子代理就会出现排队超 60s、后台任务通知串台，甚至并发刷新令牌触发 `401` 掉线。
 
-**Gemini Workspace** 针对上面每一个边界从头打磨：在纯 Node.js 中确定性复刻了整套 `agy` 工具语义，**不依赖闭源 `agy` 二进制，无需登录额外账号，生产依赖仅 6 个轻量 npm 包 + Node 内置 `node:sqlite`**。
+**Gemini Space** 针对上面每一个边界从头打磨：在纯 Node.js 中确定性复刻了整套 `agy` 工具语义，**不依赖闭源 `agy` 二进制，无需登录额外账号，生产依赖仅 6 个轻量 npm 包 + Node 内置 `node:sqlite`**。
 
 ---
 
@@ -45,7 +45,7 @@
 - **Code Mode 批处理引擎（`execute` / `poll_execution` / `cancel_execution`）**
   - 允许 Gemini 在单次工具调用里提交一段异步 JS 脚本，在本地循环或并发调用全部 5 个 `agy` 工具与 5 个批量工具（`tools.batch_search`、`tools.read_slices`、`tools.apply_edits`、`tools.run_checks` 等）再汇总返回——把 20 次工具往返压缩成 **1 次**，彻底绕开网页端单轮工具调用次数上限。
 - **本机 Skills 自动扫描注入**
-  - 启动时自动扫描 `~/.agents/skills`、`~/.claude/skills`、`~/.codex/skills`、`~/.gemini-workspace/skills` 下的 `SKILL.md`，拼入 MCP `instructions`（Google 文档确认会直接注入 Gemini 的 System Prompt），模型按需直接 `read_file` 读取。
+  - 启动时自动扫描 `~/.agents/skills`、`~/.claude/skills`、`~/.codex/skills`、`~/.gemini-space/skills` 下的 `SKILL.md`，拼入 MCP `instructions`（Google 文档确认会直接注入 Gemini 的 System Prompt），模型按需直接 `read_file` 读取。
 - **自托管 OAuth 2.1 + `/web/` 审计面板**
   - 主人密码（Owner Password）单用户授权页、SQLite 哈希令牌持久化、**300 秒 Refresh Token 轮换宽限期**（彻底杜绝多子代理并发刷新 401）、内置 Gemini Schema 清洗器（无需外挂代理），以及零前端构建的 `/web/` 实时会话调用审计面板。
 
@@ -82,8 +82,8 @@
 ### 2. 克隆与构建
 
 ```bash
-git clone https://github.com/cunninghamcard-bit/gemini-workspace.git
-cd gemini-workspace
+git clone https://github.com/cunninghamcard-bit/gemini-space.git
+cd gemini-space
 pnpm install
 pnpm build
 ```
@@ -94,17 +94,17 @@ pnpm build
 # 以 Tailscale Funnel 为例，把本机 7676 端口暴露为 HTTPS：
 tailscale funnel --bg 7676
 
-# 生成 ~/.gemini-workspace/config.jsonc 并在 ~/.gemini-workspace/auth.json 中生成主人密码：
-./bin/gemini-workspace.js init --public-url https://你的机器名.你的tailnet.ts.net
+# 生成 ~/.gemini-space/config.jsonc 并在 ~/.gemini-space/auth.json 中生成主人密码：
+./bin/gemini-space.js init --public-url https://你的机器名.你的tailnet.ts.net
 
 # 自检配置、数据库、Skills 与工具列表：
-./bin/gemini-workspace.js doctor
+./bin/gemini-space.js doctor
 
 # 启动服务：
-./bin/gemini-workspace.js serve
+./bin/gemini-space.js serve
 ```
 
-> **提示：** 自动生成的主人密码保存在 `~/.gemini-workspace/auth.json` 的 `ownerToken` 字段中，连接 Gemini 和登录 `https://<你的域名>/web/` 时输入它即可。
+> **提示：** 自动生成的主人密码保存在 `~/.gemini-space/auth.json` 的 `ownerToken` 字段中，连接 Gemini 和登录 `https://<你的域名>/web/` 时输入它即可。
 
 ### 4. 在网页版 Gemini 中添加 Connector
 
@@ -114,7 +114,7 @@ tailscale funnel --bg 7676
    https://你的机器名.你的tailnet.ts.net/mcp
    ```
    *（Client ID 和 Secret 留空即可，服务支持 OAuth 动态客户端注册。）*
-3. 跳转到授权页后输入 `~/.gemini-workspace/auth.json` 里的 **Owner Password** 点击批准。
+3. 跳转到授权页后输入 `~/.gemini-space/auth.json` 里的 **Owner Password** 点击批准。
 4. 打开 Gemini 普通对话或 **Gemini Task**，即可直接读写本地代码库、跑测试和构建！
 
 > ⚠️ **避坑提醒（实测血泪教训）：** Google 会按**主机名（Hostname）**合并自定义 Connector 的 OAuth 账号关联。千万**不要**在同一个域名（哪怕换端口如 `:8443`）下往 Gemini 添加第二个测试 Connector，否则会冲掉主服务的令牌导致 401。如需并行测试其他 MCP 服务，请务必使用不同域名（例如 `cloudflared tunnel` 的 `*.trycloudflare.com`）。
@@ -128,13 +128,13 @@ tailscale funnel --bg 7676
 1. 打开 Gemini 桌面 App → 设置 → 设置自定义的关联应用 → **本地 MCP**
 2. Command 填入（用绝对路径）：
    ```bash
-   /absolute/path/to/node /absolute/path/to/gemini-workspace/bin/mcp-stdio.js
+   /absolute/path/to/node /absolute/path/to/gemini-space/bin/mcp-stdio.js
    ```
 3. 点 Next 完成。
 
 在源码目录里也可以直接 `pnpm start:stdio`。工具集与 HTTP 模式完全一致：`read_file`、`write_file`、`edit_file`、`run_command`、`manage_task`，批量工具（`batch_search`、`apply_edits`、`read_slices`、`quick_outline`、`run_checks`），以及 Code Mode 开启时的 `execute` / `poll_execution` / `cancel_execution`。
 
-> **stdout 就是协议通道。** stdio 模式下任何一行非 JSON-RPC 的输出都会让客户端解析失败，因此该入口把 `console.log/info/debug` 全部重定向到 stderr，并且不启用 `/web/` 审计面板。配置仍从 `~/.gemini-workspace/config.jsonc` 加载。
+> **stdout 就是协议通道。** stdio 模式下任何一行非 JSON-RPC 的输出都会让客户端解析失败，因此该入口把 `console.log/info/debug` 全部重定向到 stderr，并且不启用 `/web/` 审计面板。配置仍从 `~/.gemini-space/config.jsonc` 加载。
 
 ---
 
@@ -148,11 +148,11 @@ tailscale funnel --bg 7676
 ## 常用命令
 
 ```bash
-gemini-workspace serve                        # 启动 OAuth + MCP + /web/ 服务
-gemini-workspace doctor                       # 检查配置、OAuth 数据库、已发现的本机 Skills 与工具
-gemini-workspace init --public-url <https>    # 初始化配置文件与主人密码
-gemini-workspace config show                  # 查看当前生效配置
-gemini-workspace config set codeMode.enabled false
+gemini-space serve                        # 启动 OAuth + MCP + /web/ 服务
+gemini-space doctor                       # 检查配置、OAuth 数据库、已发现的本机 Skills 与工具
+gemini-space init --public-url <https>    # 初始化配置文件与主人密码
+gemini-space config show                  # 查看当前生效配置
+gemini-space config set codeMode.enabled false
 ```
 
 ---

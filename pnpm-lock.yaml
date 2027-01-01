@@ -45,7 +45,7 @@ importers:
 
   extensions/gemini-pi-mode:
     dependencies:
-      '@gemini-workspace/pi-mode-core':
+      '@gemini-space/pi-mode-core':
         specifier: workspace:*
         version: link:../../packages/pi-mode-core
     devDependencies:
@@ -64,13 +64,13 @@ importers:
 
   packages/pi-mode-core:
     dependencies:
-      '@gemini-workspace/i18n':
+      '@gemini-space/i18n':
         specifier: workspace:*
         version: link:../i18n
 
   userscripts/gemini-pi-mode:
     dependencies:
-      '@gemini-workspace/pi-mode-core':
+      '@gemini-space/pi-mode-core':
         specifier: workspace:*
         version: link:../../packages/pi-mode-core
     devDependencies:

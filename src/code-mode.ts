@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import vm from "node:vm";
-import type { AgyBridge, BridgeToolCallResult, ExposedMcpTool } from "./agy-bridge.js";
+import { detectHostEnvironment, type AgyBridge, type BridgeToolCallResult, type ExposedMcpTool } from "./agy-bridge.js";
 import { callFastTool, isFastTool } from "./fast-tools.js";
 import { cleanGeminiToolSchema } from "./schema-clean.js";
 
@@ -47,13 +47,14 @@ export const CODE_MODE_TOOL_NAMES = [
   "cancel_execution",
 ] as const;
 
-export function codeModeToolDefinitions(holdMs: number): ExposedMcpTool[] {
+export function codeModeToolDefinitions(holdMs: number, hostLabel?: string): ExposedMcpTool[] {
   const holdSec = Math.round(holdMs / 1000);
+  const envInfo = detectHostEnvironment(hostLabel);
   return [
     {
       name: "execute",
       description: [
-        "Execute an async JavaScript snippet on the local Mac to batch multiple agy and fast-tool calls in one round trip.",
+        `[Local Host: ${envInfo.hostLabel} (${envInfo.osName})] Execute an async JavaScript snippet directly on the user's real local host (NOT cloud sandbox) to batch multiple local file/command and fast-tool calls in one round trip.`,
         "Available globals: `tools.read_file`, `tools.write_file`, `tools.edit_file`, `tools.run_command`, `tools.manage_task`, `tools.batch_search`, `tools.apply_edits`, `tools.read_slices`, `tools.quick_outline`, `tools.run_checks` (each returns `{ text, isError, content }`), `console.log(...)`, `sleep(ms)`, `fetch`, `Buffer`, `URL`.",
         `Use \`return <value>\` to return JSON-serializable data. Holds up to ${holdSec}s; if still running, returns \`execution_id\` for \`poll_execution\`.`,
       ].join(" "),
