@@ -1,17 +1,12 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
 import express, { type Request, type Response, type Router } from "express";
 import type { ActivityEvent, ActivityStore } from "./activity-store.js";
 import { DeviceAuthManager } from "./device-auth.js";
 
 export const SPACE_WEB_PATH = "/web";
 const SESSION_COOKIE = "gemini_space_web_session";
-const SESSION_TTL_MS = 12 * 60 * 60 * 1_000;
-const LOGIN_WINDOW_MS = 15 * 60 * 1_000;
-const MAX_FAILED_LOGINS = 10;
+const SESSION_COOKIE_MAX_AGE_SEC = 24 * 60 * 60;
 
 export interface ActivityWebOptions {
-  ownerToken: string;
-  activityReadToken?: string;
   authorizedDevicesPath?: string;
   allowedOrigins?: string[];
   sseHeartbeatMs?: number;
@@ -21,8 +16,6 @@ export interface ActivityWebOptions {
 
 export function createActivityWebRouter(options: ActivityWebOptions): Router {
   const {
-    ownerToken,
-    activityReadToken,
     authorizedDevicesPath,
     allowedOrigins = [],
     sseHeartbeatMs = 15_000,
@@ -31,8 +24,6 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
   } = options;
   const router = express.Router();
   const deviceAuth = new DeviceAuthManager(authorizedDevicesPath);
-  const webSessions = new Map<string, number>();
-  const failedTimestamps: number[] = [];
   const allowedOriginSet = new Set(
     allowedOrigins.map((o) => o.trim()).filter((o) => o.length > 0 && o !== "*"),
   );
@@ -51,25 +42,15 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
   const isCookieAuthenticated = (req: Request): boolean => {
     const token = parseCookie(req.header("cookie"), SESSION_COOKIE);
     if (!token) return false;
-    const expiresAt = webSessions.get(token);
-    if (!expiresAt || expiresAt < Date.now()) {
-      webSessions.delete(token);
-      return false;
-    }
-    return true;
+    return deviceAuth.validateSessionToken(token);
   };
 
-  const isReadTokenAuthenticated = (req: Request): boolean => {
+  const isBearerAuthenticated = (req: Request): boolean => {
     const authHeader = req.header("authorization");
     if (!authHeader) return false;
     const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
     if (!match) return false;
-    const bearer = match[1]!.trim();
-    if (deviceAuth.validateSessionToken(bearer)) {
-      return true;
-    }
-    if (!activityReadToken) return false;
-    return safeEquals(bearer, activityReadToken);
+    return deviceAuth.validateSessionToken(match[1]!.trim());
   };
 
   const checkApiOrigin = (req: Request, res: Response): boolean => {
@@ -98,43 +79,16 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
       res.status(400).json({ error: "Token in URL query is not allowed; use Authorization header or session cookie." });
       return false;
     }
-    if (!isCookieAuthenticated(req) && !isReadTokenAuthenticated(req)) {
+    if (!isCookieAuthenticated(req) && !isBearerAuthenticated(req)) {
       res.status(401).json({ error: "Unauthorized" });
       return false;
     }
     return true;
   };
 
-  router.post("/login", (req, res) => {
-    const now = Date.now();
-    while (failedTimestamps.length > 0 && now - failedTimestamps[0]! > LOGIN_WINDOW_MS) {
-      failedTimestamps.shift();
-    }
-    if (failedTimestamps.length >= MAX_FAILED_LOGINS) {
-      res.status(429).type("html").send(renderLoginHtml("Too many failed attempts. Try again later."));
-      return;
-    }
-
-    const candidate = String((req.body as { owner_token?: unknown } | undefined)?.owner_token ?? "");
-    if (!safeEquals(candidate, ownerToken)) {
-      failedTimestamps.push(now);
-      res.status(401).type("html").send(renderLoginHtml("Invalid owner password."));
-      return;
-    }
-
-    const sessionToken = randomBytes(32).toString("base64url");
-    webSessions.set(sessionToken, now + SESSION_TTL_MS);
-    const secureAttr = isHttpsRequest(req) ? "; Secure" : "";
-    res.setHeader(
-      "Set-Cookie",
-      `${SESSION_COOKIE}=${sessionToken}; HttpOnly; SameSite=Strict; Path=${SPACE_WEB_PATH}; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${secureAttr}`,
-    );
-    res.redirect(303, `${SPACE_WEB_PATH}/`);
-  });
-
   router.post("/logout", (req, res) => {
     const token = parseCookie(req.header("cookie"), SESSION_COOKIE);
-    if (token) webSessions.delete(token);
+    if (token) deviceAuth.revokeSessionToken(token);
     res.setHeader(
       "Set-Cookie",
       `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=${SPACE_WEB_PATH}; Max-Age=0`,
@@ -142,7 +96,7 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     res.redirect(303, `${SPACE_WEB_PATH}/`);
   });
 
-  router.options(["/api/calls", "/api/events", "/api/bindings"], (req, res) => {
+  router.options(["/api/calls", "/api/events", "/api/bindings", "/api/auth/challenge", "/api/auth/verify"], (req, res) => {
     if (!checkApiOrigin(req, res)) return;
     res.status(204).end();
   });
@@ -164,7 +118,12 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
 
   router.post("/api/auth/verify", (req, res) => {
     if (!checkApiOrigin(req, res)) return;
-    const body = (req.body ?? {}) as { challengeId?: unknown; keyId?: unknown; signature?: unknown };
+    const body = (req.body ?? {}) as {
+      challengeId?: unknown;
+      keyId?: unknown;
+      signature?: unknown;
+      setCookie?: unknown;
+    };
     const challengeId = String(body.challengeId ?? "").trim();
     const keyId = String(body.keyId ?? "").trim();
     const signature = String(body.signature ?? "").trim();
@@ -176,6 +135,13 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     if (!sess) {
       res.status(401).json({ error: "Invalid or expired challenge signature" });
       return;
+    }
+    if (body.setCookie === true) {
+      const secureAttr = isHttpsRequest(req) ? "; Secure" : "";
+      res.setHeader(
+        "Set-Cookie",
+        `${SESSION_COOKIE}=${sess.token}; HttpOnly; SameSite=Strict; Path=${SPACE_WEB_PATH}; Max-Age=${SESSION_COOKIE_MAX_AGE_SEC}${secureAttr}`,
+      );
     }
     res.json({
       token: sess.token,
@@ -362,13 +328,6 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
   return router;
 }
 
-function safeEquals(a: string, b: string): boolean {
-  const left = Buffer.from(a);
-  const right = Buffer.from(b);
-  if (left.byteLength !== right.byteLength) return false;
-  return timingSafeEqual(left, right);
-}
-
 function parseCookie(cookieHeader: string | undefined, name: string): string | undefined {
   if (!cookieHeader) return undefined;
   for (const part of cookieHeader.split(";")) {
@@ -393,33 +352,180 @@ function esc(s: string): string {
     .replaceAll("'", "&#39;");
 }
 
-function renderLoginHtml(error?: string): string {
+function renderLoginHtml(): string {
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Gemini Space Activity</title>
+  <title>Gemini Trace · Device Auth</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #0b1120; color: #e2e8f0; }
-    main { max-width: 400px; margin: 14vh auto; padding: 28px; background: #111827; border: 1px solid #1f2937; border-radius: 14px; }
-    h1 { margin: 0 0 8px; font-size: 22px; }
-    p { margin: 0 0 18px; color: #94a3b8; font-size: 14px; }
-    input { box-sizing: border-box; width: 100%; padding: 11px 12px; border-radius: 8px; border: 1px solid #374151; background: #030712; color: #f8fafc; font-size: 15px; }
-    button { margin-top: 14px; width: 100%; padding: 11px; border: 0; border-radius: 8px; background: #38bdf8; color: #030712; font-weight: 700; cursor: pointer; }
-    .err { margin-bottom: 14px; padding: 10px; border-radius: 8px; background: #7f1d1d; color: #fecaca; font-size: 14px; }
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #000000; color: #f5f5f5; }
+    main { max-width: 480px; margin: 10vh auto; padding: 28px; background: #000000; border: 1px solid #2c2f33; border-radius: 16px; }
+    h1 { margin: 0 0 8px; font-size: 20px; }
+    p { margin: 0 0 16px; color: #a0a6ad; font-size: 14px; line-height: 1.5; }
+    .status { margin-bottom: 14px; padding: 10px 12px; border-radius: 10px; border: 1px solid #2c2f33; background: #0a0a0a; font-size: 13px; color: #cbd5e1; }
+    .status.err { border-color: #7f1d1d; background: #2a0d0b; color: #fecaca; }
+    .status.ok { border-color: #14532d; background: #072213; color: #86efac; }
+    label { display: block; font-size: 11px; text-transform: uppercase; color: #a0a6ad; margin: 12px 0 4px; }
+    pre { margin: 0; padding: 10px; border-radius: 10px; border: 1px solid #2c2f33; background: #0a0a0a; color: #e2e8f0; font-size: 11.5px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+    .row { display: flex; gap: 8px; margin-top: 14px; }
+    button { flex: 1; padding: 11px 14px; border: 1px solid #2c2f33; border-radius: 10px; background: #121315; color: #f5f5f5; font-weight: 600; font-size: 14px; cursor: pointer; }
+    button.primary { background: #a8c7fa; color: #041e49; border-color: #a8c7fa; }
+    button:disabled { opacity: 0.5; cursor: default; }
   </style>
 </head>
 <body>
   <main>
-    <h1>Gemini Space AGY Activity</h1>
-    <p>Enter your owner password to inspect recent Gemini MCP sessions and tool calls.</p>
-    ${error ? `<div class="err">${esc(error)}</div>` : ""}
-    <form method="post" action="${SPACE_WEB_PATH}/login">
-      <input type="password" name="owner_token" placeholder="Owner password" autofocus required />
-      <button type="submit">Sign in</button>
-    </form>
+    <h1>Gemini Trace · ECDSA Device Auth</h1>
+    <p>This dashboard requires an authorized browser ECDSA P-256 device key in <code>authorized_devices.json</code> (no password or localhost exemption).</p>
+    <div id="status" class="status">Initializing browser ECDSA keypair…</div>
+    <label>Key ID</label>
+    <pre id="keyId">—</pre>
+    <label>Public Key (PEM)</label>
+    <pre id="pubPem">—</pre>
+    <div class="row">
+      <button id="copyBtn" type="button">Copy Public Key</button>
+      <button id="authBtn" class="primary" type="button">Sign in with Key</button>
+    </div>
   </main>
+  <script>
+  (() => {
+    const DB = "gemini_trace_web_auth";
+    const STORE = "keys";
+    const KEY_NAME = "ecdsa_p256";
+    const statusEl = document.getElementById("status");
+    const keyIdEl = document.getElementById("keyId");
+    const pubPemEl = document.getElementById("pubPem");
+    const copyBtn = document.getElementById("copyBtn");
+    const authBtn = document.getElementById("authBtn");
+
+    function setStatus(msg, cls) {
+      statusEl.textContent = msg;
+      statusEl.className = "status" + (cls ? " " + cls : "");
+    }
+    function openDb() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB, 1);
+        req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+    async function idbGet(key) {
+      const db = await openDb();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE, "readonly");
+        const req = tx.objectStore(STORE).get(key);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+    async function idbPut(key, val) {
+      const db = await openDb();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE, "readwrite");
+        tx.objectStore(STORE).put(val, key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+    function toBase64(buf) {
+      const bytes = new Uint8Array(buf);
+      let s = "";
+      for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+      return btoa(s);
+    }
+    function toPem(spkiBuf) {
+      const b64 = toBase64(spkiBuf);
+      const lines = b64.match(/.{1,64}/g) || [];
+      return "-----BEGIN PUBLIC KEY-----\\n" + lines.join("\\n") + "\\n-----END PUBLIC KEY-----";
+    }
+    async function computeKeyId(spkiBuf) {
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", spkiBuf));
+      return Array.from(hash.slice(0, 8)).map((b) => b.toString(16).padStart(2, "0")).join("");
+    }
+    async function getOrCreateIdentity() {
+      let pair = await idbGet(KEY_NAME);
+      if (!pair || !pair.privateKey || !pair.publicKey) {
+        pair = await crypto.subtle.generateKey(
+          { name: "ECDSA", namedCurve: "P-256" },
+          false,
+          ["sign", "verify"]
+        );
+        await idbPut(KEY_NAME, pair);
+      }
+      const spki = await crypto.subtle.exportKey("spki", pair.publicKey);
+      return {
+        privateKey: pair.privateKey,
+        keyId: await computeKeyId(spki),
+        publicKeyPem: toPem(spki),
+      };
+    }
+    let identity = null;
+    async function authenticate() {
+      if (!identity) return;
+      authBtn.disabled = true;
+      try {
+        setStatus("Requesting challenge…");
+        const chRes = await fetch("${SPACE_WEB_PATH}/api/auth/challenge", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ keyId: identity.keyId }),
+        });
+        if (chRes.status === 403) {
+          setStatus("Key not authorized yet. Add this Public Key PEM to authorized_devices.json on the server, then click Sign in.", "err");
+          return;
+        }
+        if (!chRes.ok) {
+          setStatus("Challenge failed (HTTP " + chRes.status + ")", "err");
+          return;
+        }
+        const ch = await chRes.json();
+        const payload = new TextEncoder().encode("gemini-trace-auth-v1\\n" + ch.challengeId + "\\n" + ch.nonce + "\\n" + identity.keyId);
+        const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, identity.privateKey, payload);
+        const vRes = await fetch("${SPACE_WEB_PATH}/api/auth/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            challengeId: ch.challengeId,
+            keyId: identity.keyId,
+            signature: toBase64(sig),
+            setCookie: true,
+          }),
+        });
+        if (!vRes.ok) {
+          setStatus("Signature verification failed (HTTP " + vRes.status + ")", "err");
+          return;
+        }
+        setStatus("Authenticated! Loading dashboard…", "ok");
+        window.location.reload();
+      } catch (e) {
+        setStatus("Auth error: " + (e && e.message ? e.message : String(e)), "err");
+      } finally {
+        authBtn.disabled = false;
+      }
+    }
+    copyBtn.addEventListener("click", async () => {
+      if (!identity) return;
+      await navigator.clipboard.writeText(identity.publicKeyPem);
+      setStatus("Public key PEM copied to clipboard.", "ok");
+    });
+    authBtn.addEventListener("click", authenticate);
+    if (!window.crypto || !window.crypto.subtle) {
+      setStatus("WebCrypto requires HTTPS (or localhost). Open this page over HTTPS.", "err");
+      return;
+    }
+    getOrCreateIdentity().then((id) => {
+      identity = id;
+      keyIdEl.textContent = id.keyId;
+      pubPemEl.textContent = id.publicKeyPem;
+      return authenticate();
+    }).catch((e) => {
+      setStatus("Key init error: " + (e && e.message ? e.message : String(e)), "err");
+    });
+  })();
+  </script>
 </body>
 </html>`;
 }

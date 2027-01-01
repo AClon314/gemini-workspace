@@ -39,7 +39,6 @@ export interface ServerConfig {
     maxCalls: number;
     storageRetentionDays: number;
     clientWindowDays: number;
-    readToken?: string;
     allowedOrigins: string[];
     eventBufferSize: number;
     sseHeartbeatMs: number;
@@ -141,9 +140,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       maxCalls: stored.activity.maxCalls,
       storageRetentionDays: stored.activity.storageRetentionDays,
       clientWindowDays: stored.activity.clientWindowDays,
-      readToken: parseOptionalSecret(
-        env.GEMINI_SPACE_ACTIVITY_READ_TOKEN ?? files.auth.activityReadToken,
-      ),
       allowedOrigins: Array.from(new Set(stored.activity.allowedOrigins.map((o) => o.trim()).filter(Boolean))),
       eventBufferSize: stored.activity.eventBufferSize,
       sseHeartbeatMs: stored.activity.sseHeartbeatMs,
@@ -175,15 +171,6 @@ function parseRequiredSecret(value: string | undefined): string {
   }
   if (secret.length < 16) {
     throw new Error("OAuth owner token must be at least 16 characters long.");
-  }
-  return secret;
-}
-
-function parseOptionalSecret(value: string | undefined): string | undefined {
-  const secret = value?.trim();
-  if (!secret) return undefined;
-  if (secret.length < 16) {
-    throw new Error("Activity read token must be at least 16 characters long.");
   }
   return secret;
 }

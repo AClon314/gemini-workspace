@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,6 +8,7 @@ import test from "node:test";
 import express from "express";
 import { ActivityStore } from "./activity-store.js";
 import { createActivityWebRouter, SPACE_WEB_PATH } from "./activity-web.js";
+import { addAuthorizedDevice, buildChallengeSigningPayload } from "./device-auth.js";
 
 function createTempDir(): string {
   return mkdtempSync(join(tmpdir(), "gw-activity-test-"));
@@ -151,19 +153,20 @@ test("ActivityStore reconciles orphaned running calls on startup", () => {
   }
 });
 
-test("Activity web API enforces read-only token separation, rejects query tokens, checks Origin allowlist, and streams SSE", async () => {
+test("Activity web API enforces ECDSA device auth (DER & WebCrypto P1363), rejects query tokens, checks Origin allowlist, and streams SSE", async () => {
   const dir = createTempDir();
   const store = new ActivityStore(dir, 100, 50);
-  const ownerToken = "owner-secret-token-123456";
-  const readToken = "readonly-activity-token-987654";
+  const devicesPath = join(dir, "authorized_devices.json");
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+  const device = addAuthorizedDevice(devicesPath, publicKeyPem, "test-ecdsa-device");
   const allowedExtOrigin = "chrome-extension://abcdefghijklmnop";
 
   const app = express();
   app.use(
     SPACE_WEB_PATH,
     createActivityWebRouter({
-      ownerToken,
-      activityReadToken: readToken,
+      authorizedDevicesPath: devicesPath,
       allowedOrigins: [allowedExtOrigin],
       sseHeartbeatMs: 5_000,
       activity: store,
@@ -183,28 +186,84 @@ test("Activity web API enforces read-only token separation, rejects query tokens
     assert.equal(unauth.status, 401);
 
     // 2. Token in URL query -> 400
-    const queryTokenRes = await fetch(`${baseUrl}/api/calls?token=${readToken}`);
+    const queryTokenRes = await fetch(`${baseUrl}/api/calls?token=gt_dummy`);
     assert.equal(queryTokenRes.status, 400);
 
-    // 3. Owner token cannot be used as Bearer activity read token
-    const ownerAsBearer = await fetch(`${baseUrl}/api/calls`, {
-      headers: { Authorization: `Bearer ${ownerToken}` },
-    });
-    assert.equal(ownerAsBearer.status, 401);
-
-    // 4. Read-only token cannot log in as owner
-    const readTokenLogin = await fetch(`${baseUrl}/login`, {
+    // 3. Unauthorized keyId -> 403
+    const badKeyCh = await fetch(`${baseUrl}/api/auth/challenge`, {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: `owner_token=${encodeURIComponent(readToken)}`,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keyId: "0000000000000000" }),
+    });
+    assert.equal(badKeyCh.status, 403);
+
+    // 4. ECDSA challenge-verify with DER signature -> Bearer session token
+    const chRes = await fetch(`${baseUrl}/api/auth/challenge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keyId: device.keyId }),
+    });
+    assert.equal(chRes.status, 200);
+    const ch = (await chRes.json()) as { challengeId: string; nonce: string };
+    const payload = buildChallengeSigningPayload(ch.challengeId, ch.nonce, device.keyId);
+    const derSig = sign("sha256", Buffer.from(payload, "utf8"), privateKey);
+    const verifyRes = await fetch(`${baseUrl}/api/auth/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        challengeId: ch.challengeId,
+        keyId: device.keyId,
+        signature: derSig.toString("base64"),
+      }),
+    });
+    assert.equal(verifyRes.status, 200);
+    const { token: sessionToken } = (await verifyRes.json()) as { token: string };
+    assert.match(sessionToken, /^gt_/);
+
+    // 4b. ECDSA challenge-verify with IEEE P1363 signature (WebCrypto) + setCookie: true
+    const ch2Res = await fetch(`${baseUrl}/api/auth/challenge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keyId: device.keyId }),
+    });
+    const ch2 = (await ch2Res.json()) as { challengeId: string; nonce: string };
+    const payload2 = buildChallengeSigningPayload(ch2.challengeId, ch2.nonce, device.keyId);
+    const p1363Sig = sign("sha256", Buffer.from(payload2, "utf8"), {
+      key: privateKey,
+      dsaEncoding: "ieee-p1363",
+    });
+    assert.equal(p1363Sig.length, 64);
+    const verify2Res = await fetch(`${baseUrl}/api/auth/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        challengeId: ch2.challengeId,
+        keyId: device.keyId,
+        signature: p1363Sig.toString("base64"),
+        setCookie: true,
+      }),
+    });
+    assert.equal(verify2Res.status, 200);
+    const cookie = verify2Res.headers.get("set-cookie")?.split(";")[0] ?? "";
+    assert.match(cookie, /^gemini_space_web_session=gt_/);
+
+    const cookieCalls = await fetch(`${baseUrl}/api/calls`, { headers: { cookie } });
+    assert.equal(cookieCalls.status, 200);
+
+    // Logout revokes cookie session
+    const logoutRes = await fetch(`${baseUrl}/logout`, {
+      method: "POST",
+      headers: { cookie },
       redirect: "manual",
     });
-    assert.equal(readTokenLogin.status, 401);
+    assert.equal(logoutRes.status, 303);
+    const revokedCalls = await fetch(`${baseUrl}/api/calls`, { headers: { cookie } });
+    assert.equal(revokedCalls.status, 401);
 
     // 5. Disallowed Origin -> 403
     const badOrigin = await fetch(`${baseUrl}/api/calls`, {
       headers: {
-        Authorization: `Bearer ${readToken}`,
+        Authorization: `Bearer ${sessionToken}`,
         Origin: "https://evil.example",
       },
     });
@@ -220,7 +279,7 @@ test("Activity web API enforces read-only token separation, rejects query tokens
 
     const callsRes = await fetch(`${baseUrl}/api/calls`, {
       headers: {
-        Authorization: `Bearer ${readToken}`,
+        Authorization: `Bearer ${sessionToken}`,
         Origin: allowedExtOrigin,
       },
     });
@@ -234,7 +293,7 @@ test("Activity web API enforces read-only token separation, rejects query tokens
     const ac = new AbortController();
     const sseRes = await fetch(`${baseUrl}/api/events`, {
       headers: {
-        Authorization: `Bearer ${readToken}`,
+        Authorization: `Bearer ${sessionToken}`,
         Origin: allowedExtOrigin,
       },
       signal: ac.signal,
@@ -283,7 +342,7 @@ test("Activity web API enforces read-only token separation, rejects query tokens
     const ac2 = new AbortController();
     const replayRes = await fetch(`${baseUrl}/api/events`, {
       headers: {
-        Authorization: `Bearer ${readToken}`,
+        Authorization: `Bearer ${sessionToken}`,
         "Last-Event-ID": "1",
       },
       signal: ac2.signal,

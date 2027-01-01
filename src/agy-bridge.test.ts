@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { AgyBridge } from "./agy-bridge.js";
 import { geminiSpaceConfigSchema } from "./config-schema.js";
 import type { ServerConfig } from "./config.js";
+import { addAuthorizedDevice, buildChallengeSigningPayload } from "./device-auth.js";
 import { SingleUserOAuthProvider } from "./oauth-provider.js";
 import { cleanGeminiToolSchema } from "./schema-clean.js";
 import { createServer } from "./server.js";
@@ -401,19 +403,41 @@ test(
     assert.equal(polledSnap.status, "completed");
     assert.equal(polledSnap.result, "polled-ok");
 
-    // 8. Verify /web Activity UI auth + recorded session calls
+    // 8. Verify /web Activity UI ECDSA auth + recorded session calls
     const unauthWeb = await fetch(`${baseServerConfig.publicBaseUrl}/web/api/calls`);
     assert.equal(unauthWeb.status, 401);
 
-    const loginRes = await fetch(`${baseServerConfig.publicBaseUrl}/web/login`, {
+    const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const device = addAuthorizedDevice(
+      join(baseServerConfig.configDir, "authorized_devices.json"),
+      publicKey.export({ type: "spki", format: "pem" }).toString(),
+      "bridge-test-device",
+    );
+    const chRes = await fetch(`${baseServerConfig.publicBaseUrl}/web/api/auth/challenge`, {
       method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ owner_token: ownerToken }),
-      redirect: "manual",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ keyId: device.keyId }),
     });
-    assert.equal(loginRes.status, 303);
-    const cookie = loginRes.headers.get("set-cookie")?.split(";")[0] ?? "";
-    assert.match(cookie, /^gemini_space_web_session=/);
+    assert.equal(chRes.status, 200);
+    const ch = (await chRes.json()) as { challengeId: string; nonce: string };
+    const sig = sign(
+      "sha256",
+      Buffer.from(buildChallengeSigningPayload(ch.challengeId, ch.nonce, device.keyId), "utf8"),
+      privateKey,
+    );
+    const verifyRes = await fetch(`${baseServerConfig.publicBaseUrl}/web/api/auth/verify`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        challengeId: ch.challengeId,
+        keyId: device.keyId,
+        signature: sig.toString("base64"),
+        setCookie: true,
+      }),
+    });
+    assert.equal(verifyRes.status, 200);
+    const cookie = verifyRes.headers.get("set-cookie")?.split(";")[0] ?? "";
+    assert.match(cookie, /^gemini_space_web_session=gt_/);
 
     const authWeb = await fetch(`${baseServerConfig.publicBaseUrl}/web/api/calls`, {
       headers: { cookie },

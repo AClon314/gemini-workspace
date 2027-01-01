@@ -28,7 +28,6 @@ import { expandHomePath } from "./path-utils.js";
 
 const geminiSpaceAuthConfigSchema = z.object({
   ownerToken: z.string().optional(),
-  activityReadToken: z.string().optional(),
 }).passthrough();
 
 export type GeminiSpaceUserConfig = GeminiSpaceConfig;
@@ -130,10 +129,6 @@ export function writeGeminiSpaceAuth(
 }
 
 export function generateOwnerToken(): string {
-  return randomBytes(32).toString("base64url");
-}
-
-export function generateActivityReadToken(): string {
   return randomBytes(32).toString("base64url");
 }
 

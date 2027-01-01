@@ -189,10 +189,15 @@ export class DeviceAuthManager {
     }
 
     const payload = buildChallengeSigningPayload(pending.challengeId, pending.nonce, pending.keyId);
+    const payloadBuf = Buffer.from(payload, "utf8");
     let ok = false;
     try {
       const pubKey = createPublicKey(device.publicKeyPem);
-      ok = verify("sha256", Buffer.from(payload, "utf8"), pubKey, sigBuf);
+      ok = verify("sha256", payloadBuf, pubKey, sigBuf);
+      if (!ok && sigBuf.length === 64) {
+        // Browser WebCrypto ECDSA P-256 produces raw IEEE P1363 (r || s, 64 bytes)
+        ok = verify("sha256", payloadBuf, { key: pubKey, dsaEncoding: "ieee-p1363" }, sigBuf);
+      }
     } catch {
       ok = false;
     }
@@ -224,5 +229,9 @@ export class DeviceAuthManager {
       return false;
     }
     return true;
+  }
+
+  revokeSessionToken(token: string): void {
+    this.sessions.delete(token);
   }
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
@@ -129,8 +130,7 @@ export async function createServer(
     app.use(
       SPACE_WEB_PATH,
       createActivityWebRouter({
-        ownerToken: config.oauth.ownerToken,
-        activityReadToken: config.activity.readToken,
+        authorizedDevicesPath: join(config.configDir, "authorized_devices.json"),
         allowedOrigins: config.activity.allowedOrigins,
         sseHeartbeatMs: config.activity.sseHeartbeatMs,
         activity: activityStore,
