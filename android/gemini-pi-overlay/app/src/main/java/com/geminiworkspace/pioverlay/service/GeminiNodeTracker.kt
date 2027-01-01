@@ -5,6 +5,11 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 
 enum class AnchorMode {
+    /**
+     * Inline Pi-style live execution console rendered in the empty whitespace canvas
+     * directly below Gemini's thinking / streaming message container while responding.
+     */
+    STREAMING_CANVAS,
     /** Aligned to the top-right header band of Gemini's "Thinking / Agent processing" card. */
     AGENT_CARD_HEADER,
     /** Tucked directly inside the empty slot of the 👍 👎 Share Copy ⋯ [Pi] 🔊 action bar. */
@@ -21,8 +26,10 @@ data class ViewportAnchor(
     val parentClassName: String?,
     val safeViewportRect: Rect?,
     val anchorRect: Rect?,
-    /** Optional exact horizontal/vertical slot inside the action bar between `...` and `TTS`. */
+    /** Open slot inside the action bar between `...` and `TTS`. */
     val actionBarSlotRect: Rect? = null,
+    /** Empty whitespace canvas below the active streaming/thinking turn down to the composer. */
+    val liveCanvasRect: Rect? = null,
     val anchorMode: AnchorMode,
     val isStreaming: Boolean,
     val isFlinging: Boolean,
@@ -37,7 +44,7 @@ data class ViewportAnchor(
  * - Bottom composer: `assistant_chat_history_footer` (defines safeBottom & tracks IME)
  * - Action bar: `assistant_robin_message_content_actions_section` (👍 👎 分享 复制 ⋯ | 🔊)
  * - Agent processing card: `assistant_robin_agent_processing_view` (live thinking card)
- * - Assistant turn container: `assistant_robin_content_message_container` (fallback turn anchor)
+ * - Assistant turn container: `assistant_robin_content_message_container` (streaming/completed turn)
  * - Streaming status: `assistant_robin_response_streaming_status_a11y`
  */
 class GeminiNodeTracker {
@@ -48,6 +55,7 @@ class GeminiNodeTracker {
     private var cachedActionsRow: AccessibilityNodeInfo? = null
     private var cachedTtsBtn: AccessibilityNodeInfo? = null
     private var cachedAnchorMode: AnchorMode = AnchorMode.VIEWPORT_TOP_DOCK
+    private var cachedStreaming: Boolean = false
 
     private var lastScrollEventMs: Long = 0L
     private var rapidScrollCount: Int = 0
@@ -80,6 +88,16 @@ class GeminiNodeTracker {
                     } else {
                         null
                     }
+                    val canvas = if (cachedAnchorMode == AnchorMode.STREAMING_CANVAS) {
+                        computeLiveCanvasRect(aRect, safeVp)
+                    } else {
+                        null
+                    }
+                    val effectiveMode = if (cachedAnchorMode == AnchorMode.STREAMING_CANVAS && canvas == null) {
+                        AnchorMode.AGENT_CARD_HEADER
+                    } else {
+                        cachedAnchorMode
+                    }
                     return ViewportAnchor(
                         packageName = pkg,
                         isGeminiChatScreen = true,
@@ -87,10 +105,11 @@ class GeminiNodeTracker {
                         safeViewportRect = safeVp,
                         anchorRect = aRect,
                         actionBarSlotRect = slot,
-                        anchorMode = cachedAnchorMode,
-                        isStreaming = false,
+                        liveCanvasRect = canvas,
+                        anchorMode = effectiveMode,
+                        isStreaming = cachedStreaming,
                         isFlinging = isFlinging,
-                        debugInfo = formatDebug(pkg, cachedAnchorMode, safeVp, slot ?: aRect, cached = true),
+                        debugInfo = formatDebug(pkg, effectiveMode, safeVp, canvas ?: slot ?: aRect, cached = true),
                     )
                 }
             }
@@ -114,6 +133,7 @@ class GeminiNodeTracker {
                 safeViewportRect = null,
                 anchorRect = null,
                 actionBarSlotRect = null,
+                liveCanvasRect = null,
                 anchorMode = AnchorMode.VIEWPORT_TOP_DOCK,
                 isStreaming = false,
                 isFlinging = isFlinging,
@@ -136,6 +156,16 @@ class GeminiNodeTracker {
                     } else {
                         null
                     }
+                    val canvas = if (aRect != null && cachedAnchorMode == AnchorMode.STREAMING_CANVAS) {
+                        computeLiveCanvasRect(aRect, safeVp)
+                    } else {
+                        null
+                    }
+                    val effectiveMode = when {
+                        aRect == null -> AnchorMode.VIEWPORT_TOP_DOCK
+                        cachedAnchorMode == AnchorMode.STREAMING_CANVAS && canvas == null -> AnchorMode.AGENT_CARD_HEADER
+                        else -> cachedAnchorMode
+                    }
                     return ViewportAnchor(
                         packageName = pkg,
                         isGeminiChatScreen = true,
@@ -143,10 +173,11 @@ class GeminiNodeTracker {
                         safeViewportRect = safeVp,
                         anchorRect = aRect,
                         actionBarSlotRect = slot,
-                        anchorMode = if (aRect != null) cachedAnchorMode else AnchorMode.VIEWPORT_TOP_DOCK,
-                        isStreaming = false,
+                        liveCanvasRect = canvas,
+                        anchorMode = effectiveMode,
+                        isStreaming = cachedStreaming,
                         isFlinging = isFlinging,
-                        debugInfo = formatDebug(pkg, cachedAnchorMode, safeVp, slot ?: aRect, cached = true),
+                        debugInfo = formatDebug(pkg, effectiveMode, safeVp, canvas ?: slot ?: aRect, cached = true),
                     )
                 }
             }
@@ -167,6 +198,7 @@ class GeminiNodeTracker {
                 safeViewportRect = null,
                 anchorRect = null,
                 actionBarSlotRect = null,
+                liveCanvasRect = null,
                 anchorMode = AnchorMode.VIEWPORT_TOP_DOCK,
                 isStreaming = false,
                 isFlinging = isFlinging,
@@ -181,35 +213,65 @@ class GeminiNodeTracker {
         cachedChatList = chatList ?: chatFragment
         cachedHeader = header
         cachedFooter = footer
+        cachedStreaming = isStreaming
 
         val containerRect = Rect().also { (chatList ?: chatFragment)!!.getBoundsInScreen(it) }
         val safeVp = computeSafeViewport(containerRect, header, footer, refreshBounds = false)
 
+        val contentTurn = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_CONTENT_MESSAGE), safeVp)
         val agentCard = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_AGENT_PROCESSING), safeVp)
         val actionsSection = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_ACTIONS_SECTION), safeVp)
 
-        // 1. While actively streaming/thinking, prefer the live Agent processing card header
-        if (isStreaming && agentCard != null) {
-            val aRect = Rect().also { agentCard.getBoundsInScreen(it) }
-            cachedAnchorNode = agentCard
-            cachedActionsRow = null
-            cachedTtsBtn = null
-            cachedAnchorMode = AnchorMode.AGENT_CARD_HEADER
-            return ViewportAnchor(
-                packageName = pkg,
-                isGeminiChatScreen = true,
-                parentClassName = chatList?.className?.toString() ?: "ChatFragment",
-                safeViewportRect = safeVp,
-                anchorRect = aRect,
-                actionBarSlotRect = null,
-                anchorMode = AnchorMode.AGENT_CARD_HEADER,
-                isStreaming = true,
-                isFlinging = isFlinging,
-                debugInfo = formatDebug(pkg, AnchorMode.AGENT_CARD_HEADER, safeVp, aRect, cached = false),
-            )
+        // 1. While actively streaming/thinking: render Pi Live Console in the whitespace below the active turn
+        if (isStreaming) {
+            val activeTurn = contentTurn ?: agentCard
+            if (activeTurn != null) {
+                val aRect = Rect().also { activeTurn.getBoundsInScreen(it) }
+                val canvas = computeLiveCanvasRect(aRect, safeVp)
+                if (canvas != null) {
+                    cachedAnchorNode = activeTurn
+                    cachedActionsRow = null
+                    cachedTtsBtn = null
+                    cachedAnchorMode = AnchorMode.STREAMING_CANVAS
+                    return ViewportAnchor(
+                        packageName = pkg,
+                        isGeminiChatScreen = true,
+                        parentClassName = chatList?.className?.toString() ?: "ChatFragment",
+                        safeViewportRect = safeVp,
+                        anchorRect = aRect,
+                        actionBarSlotRect = null,
+                        liveCanvasRect = canvas,
+                        anchorMode = AnchorMode.STREAMING_CANVAS,
+                        isStreaming = true,
+                        isFlinging = isFlinging,
+                        debugInfo = formatDebug(pkg, AnchorMode.STREAMING_CANVAS, safeVp, canvas, cached = false),
+                    )
+                }
+            }
+            // If streaming text has filled down the screen (little whitespace left), dock cleanly on agent card header
+            if (agentCard != null) {
+                val aRect = Rect().also { agentCard.getBoundsInScreen(it) }
+                cachedAnchorNode = agentCard
+                cachedActionsRow = null
+                cachedTtsBtn = null
+                cachedAnchorMode = AnchorMode.AGENT_CARD_HEADER
+                return ViewportAnchor(
+                    packageName = pkg,
+                    isGeminiChatScreen = true,
+                    parentClassName = chatList?.className?.toString() ?: "ChatFragment",
+                    safeViewportRect = safeVp,
+                    anchorRect = aRect,
+                    actionBarSlotRect = null,
+                    liveCanvasRect = null,
+                    anchorMode = AnchorMode.AGENT_CARD_HEADER,
+                    isStreaming = true,
+                    isFlinging = isFlinging,
+                    debugInfo = formatDebug(pkg, AnchorMode.AGENT_CARD_HEADER, safeVp, aRect, cached = false),
+                )
+            }
         }
 
-        // 2. Tail anchor: tuck neatly inside the 👍 👎 Share Copy ⋯ [Pi] 🔊 action bar
+        // 2. Completed turn tail anchor: tuck neatly inside the 👍 👎 Share Copy ⋯ [Pi] 🔊 action bar
         if (actionsSection != null) {
             val aRect = Rect().also { actionsSection.getBoundsInScreen(it) }
             val actionsRow = findFirstById(actionsSection, ID_ACTIONS_ROW)
@@ -226,6 +288,7 @@ class GeminiNodeTracker {
                 safeViewportRect = safeVp,
                 anchorRect = aRect,
                 actionBarSlotRect = slot,
+                liveCanvasRect = null,
                 anchorMode = AnchorMode.ACTION_BAR_INLINE,
                 isStreaming = isStreaming,
                 isFlinging = isFlinging,
@@ -233,7 +296,7 @@ class GeminiNodeTracker {
             )
         }
 
-        // 3. Fallback to Agent processing card header if visible (e.g. collapsed thinking turn)
+        // 3. Fallback to Agent processing card header
         if (agentCard != null) {
             val aRect = Rect().also { agentCard.getBoundsInScreen(it) }
             cachedAnchorNode = agentCard
@@ -247,6 +310,7 @@ class GeminiNodeTracker {
                 safeViewportRect = safeVp,
                 anchorRect = aRect,
                 actionBarSlotRect = null,
+                liveCanvasRect = null,
                 anchorMode = AnchorMode.AGENT_CARD_HEADER,
                 isStreaming = isStreaming,
                 isFlinging = isFlinging,
@@ -255,10 +319,9 @@ class GeminiNodeTracker {
         }
 
         // 4. Fallback to latest visible assistant response container
-        val messageTurn = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_CONTENT_MESSAGE), safeVp)
-        if (messageTurn != null) {
-            val aRect = Rect().also { messageTurn.getBoundsInScreen(it) }
-            cachedAnchorNode = messageTurn
+        if (contentTurn != null) {
+            val aRect = Rect().also { contentTurn.getBoundsInScreen(it) }
+            cachedAnchorNode = contentTurn
             cachedActionsRow = null
             cachedTtsBtn = null
             cachedAnchorMode = AnchorMode.MESSAGE_TURN_BOTTOM
@@ -269,6 +332,7 @@ class GeminiNodeTracker {
                 safeViewportRect = safeVp,
                 anchorRect = aRect,
                 actionBarSlotRect = null,
+                liveCanvasRect = null,
                 anchorMode = AnchorMode.MESSAGE_TURN_BOTTOM,
                 isStreaming = isStreaming,
                 isFlinging = isFlinging,
@@ -288,6 +352,7 @@ class GeminiNodeTracker {
             safeViewportRect = safeVp,
             anchorRect = null,
             actionBarSlotRect = null,
+            liveCanvasRect = null,
             anchorMode = AnchorMode.VIEWPORT_TOP_DOCK,
             isStreaming = isStreaming,
             isFlinging = isFlinging,
@@ -303,6 +368,7 @@ class GeminiNodeTracker {
         cachedActionsRow = null
         cachedTtsBtn = null
         cachedAnchorMode = AnchorMode.VIEWPORT_TOP_DOCK
+        cachedStreaming = false
         rapidScrollCount = 0
     }
 
@@ -313,6 +379,20 @@ class GeminiNodeTracker {
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Computes the available empty whitespace below the active streaming/thinking turn
+     * down to the bottom composer. Returns null if fewer than 360px (~120-130dp) remain.
+     */
+    private fun computeLiveCanvasRect(activeTurnRect: Rect, safeVp: Rect): Rect? {
+        val top = maxOf(activeTurnRect.bottom + 24, safeVp.top + 16)
+        val bottom = safeVp.bottom - 24
+        if (bottom - top < 360) return null
+        val left = activeTurnRect.left.coerceAtLeast(safeVp.left + 24)
+        val right = activeTurnRect.right.coerceAtMost(safeVp.right - 24)
+        if (right - left < 300) return null
+        return Rect(left, top, right, bottom)
     }
 
     private fun computeActionBarSlot(

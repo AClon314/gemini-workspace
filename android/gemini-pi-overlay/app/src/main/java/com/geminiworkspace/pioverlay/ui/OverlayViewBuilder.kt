@@ -63,10 +63,10 @@ data class OverlayPalette(
                 )
             } else {
                 OverlayPalette(
-                    surface = Color.parseColor("#F5FFFFFF"),
+                    surface = Color.parseColor("#FAFFFFFF"),
                     tonal = Color.parseColor("#FFF0F4F9"),
                     card = Color.parseColor("#FFF8FAFD"),
-                    border = Color.parseColor("#FFDDE3EA"),
+                    border = Color.parseColor("#FFE3E6EC"),
                     text = Color.parseColor("#FF1F1F1F"),
                     muted = Color.parseColor("#FF5F6368"),
                     accent = Color.parseColor("#FF0B57D0"),
@@ -77,7 +77,7 @@ data class OverlayPalette(
                     err = Color.parseColor("#FFB3261E"),
                     errSoft = Color.parseColor("#FFFCE8E6"),
                     warn = Color.parseColor("#FFB06000"),
-                    codeBg = Color.parseColor("#FFF1F3F4"),
+                    codeBg = Color.parseColor("#FFF0F4F9"),
                 )
             }
         }
@@ -165,6 +165,255 @@ class OverlayViewBuilder(private val context: Context) {
                 maxWidth = textMaxWidth
                 setPadding(dp(7), 0, 0, 0)
             })
+        }
+    }
+
+    /**
+     * Inline Pi-style live execution console designed in Gemini's Material 3 language.
+     * Renders directly in the empty whitespace below Gemini's thinking/streaming block,
+     * showing live command execution with streaming token reveal and subtle Gemini tonal surfaces.
+     */
+    fun buildLiveCanvas(
+        state: StreamUiState,
+        cluster: ClusterView,
+        canvasWidthPx: Int,
+        maxCanvasHeightPx: Int,
+        expandedCallId: Long?,
+        liveElapsedMs: Map<Long, Long>,
+        revealChars: Map<Long, Int>,
+        cursorVisible: Boolean,
+        onToggleCall: (Long) -> Unit,
+        onOpenFullDrawer: () -> Unit,
+        onMinimize: () -> Unit,
+    ): LinearLayout {
+        val p = OverlayPalette.forContext(context)
+        val dotColor = when {
+            cluster.runningCallCount > 0 -> p.accent
+            state.connectionState == ConnectionState.CONNECTED -> p.ok
+            else -> p.warn
+        }
+
+        val visibleCalls = if (cluster.focusedSessionId != null) {
+            state.calls.filter { it.mcpSessionId == cluster.focusedSessionId }
+        } else {
+            state.calls
+        }.take(6)
+
+        val headerTitle = when {
+            cluster.runningCallCount > 0 && cluster.lanes.size > 1 ->
+                "Pi Agent · ${cluster.lanes.size} lanes · ${cluster.runningCallCount} running"
+            cluster.runningCallCount > 0 -> "Pi Agent · Executing"
+            else -> "Pi Agent · Live"
+        }
+
+        val maxScrollBody = (maxCanvasHeightPx - dp(56)).coerceAtLeast(dp(84))
+
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(p.surface, p.border, 20)
+            elevation = dp(2).toFloat()
+            layoutParams = ViewGroup.LayoutParams(canvasWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+
+            // Whisper-clean Gemini-style header bar
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(10), dp(10), dp(8))
+
+                addView(dotView(dotColor, 7))
+
+                addView(TextView(context).apply {
+                    text = headerTitle
+                    setTextColor(p.text)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = dp(8)
+                    }
+                    setOnClickListener { onOpenFullDrawer() }
+                })
+
+                addView(TextView(context).apply {
+                    text = "Trace"
+                    setTextColor(p.accent)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    background = roundedBg(p.accentSoft, null, 12)
+                    setPadding(dp(9), dp(3), dp(9), dp(3))
+                    setOnClickListener { onOpenFullDrawer() }
+                })
+
+                addView(TextView(context).apply {
+                    text = "▾"
+                    setTextColor(p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                    setPadding(dp(10), dp(2), dp(6), dp(2))
+                    setOnClickListener { onMinimize() }
+                })
+            })
+
+            val body = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, dp(12), dp(12))
+            }
+
+            if (visibleCalls.isEmpty()) {
+                body.addView(TextView(context).apply {
+                    val cursor = if (cursorVisible) " ▍" else ""
+                    text = "Waiting for workspace tool calls…$cursor"
+                    setTextColor(p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    typeface = Typeface.MONOSPACE
+                    background = roundedBg(p.codeBg, null, 12)
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                })
+            } else {
+                for ((idx, call) in visibleCalls.withIndex()) {
+                    val isTop = idx == 0
+                    val elapsed = if (call.status == CallStatus.RUNNING) {
+                        liveElapsedMs[call.id] ?: call.durationMs
+                    } else {
+                        call.durationMs
+                    }
+                    body.addView(
+                        buildLiveExecutionRow(
+                            call = call,
+                            isLatest = isTop,
+                            expanded = expandedCallId == call.id,
+                            elapsedMs = elapsed,
+                            revealLimit = revealChars[call.id],
+                            cursorVisible = cursorVisible,
+                            p = p,
+                            onClick = { onToggleCall(call.id) },
+                        ),
+                    )
+                }
+            }
+
+            addView(object : ScrollView(context) {
+                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                    val constrained = MeasureSpec.makeMeasureSpec(maxScrollBody, MeasureSpec.AT_MOST)
+                    super.onMeasure(widthMeasureSpec, constrained)
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+                addView(body)
+            })
+        }
+    }
+
+    private fun buildLiveExecutionRow(
+        call: ActivityCallRecord,
+        isLatest: Boolean,
+        expanded: Boolean,
+        elapsedMs: Long,
+        revealLimit: Int?,
+        cursorVisible: Boolean,
+        p: OverlayPalette,
+        onClick: () -> Unit,
+    ): LinearLayout {
+        val isRunning = call.status == CallStatus.RUNNING
+        val (glyph, glyphColor) = when (call.status) {
+            CallStatus.RUNNING -> Pair("●", p.accent)
+            CallStatus.OK -> Pair("✓", p.ok)
+            CallStatus.ERROR -> Pair("✕", p.err)
+        }
+        val cmdLine = formatPiCommandLine(call)
+        val fullStreamText = buildString {
+            append(cmdLine)
+            if (!isRunning && call.outputPreview.isNotBlank() && (isLatest || expanded)) {
+                append("\n")
+                append(call.outputPreview.trim().take(if (expanded) 900 else 220))
+            }
+        }
+        val shownText = if (revealLimit != null && revealLimit < fullStreamText.length) {
+            fullStreamText.take(revealLimit) + if (cursorVisible) "▍" else ""
+        } else if (isRunning) {
+            fullStreamText + if (cursorVisible) " ▍" else ""
+        } else {
+            fullStreamText
+        }
+
+        val rowBg = if (isRunning) p.tonal else p.card
+        val rowBorder = if (isRunning) p.accent else p.border
+
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(rowBg, rowBorder, 14)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(6) }
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setOnClickListener { onClick() }
+
+            // Compact tool title + live elapsed time
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+
+                addView(TextView(context).apply {
+                    text = glyph
+                    setTextColor(glyphColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    typeface = Typeface.DEFAULT_BOLD
+                })
+
+                addView(TextView(context).apply {
+                    text = call.tool
+                    setTextColor(p.text)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = dp(6)
+                    }
+                })
+
+                addView(TextView(context).apply {
+                    text = SessionClusterer.formatDuration(elapsedMs)
+                    setTextColor(if (isRunning) p.accent else p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    typeface = Typeface.MONOSPACE
+                })
+            })
+
+            // Streaming command & output block
+            if (shownText.isNotBlank()) {
+                addView(TextView(context).apply {
+                    text = shownText
+                    setTextColor(p.text)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f)
+                    typeface = Typeface.MONOSPACE
+                    background = roundedBg(p.codeBg, null, 10)
+                    setPadding(dp(8), dp(6), dp(8), dp(6))
+                    maxLines = if (expanded) 24 else if (isLatest || isRunning) 5 else 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = dp(5) }
+                })
+            }
+        }
+    }
+
+    private fun formatPiCommandLine(call: ActivityCallRecord): String {
+        return try {
+            val obj = JSONObject(call.argsJson)
+            val cmd = obj.optString("CommandLine").takeIf { it.isNotBlank() }
+                ?: obj.optString("command").takeIf { it.isNotBlank() }
+            if (cmd != null) return "$ $cmd"
+            val path = obj.optString("Path").takeIf { it.isNotBlank() }
+                ?: obj.optString("path").takeIf { it.isNotBlank() }
+            if (path != null) return "${call.tool} ${path.substringAfterLast('/')}"
+            val summary = obj.optString("toolSummary").takeIf { it.isNotBlank() }
+            if (summary != null) return summary
+            SessionClusterer.extractArgHint(call.argsJson).ifBlank { call.tool }
+        } catch (_: Exception) {
+            SessionClusterer.extractArgHint(call.argsJson).ifBlank { call.tool }
         }
     }
 

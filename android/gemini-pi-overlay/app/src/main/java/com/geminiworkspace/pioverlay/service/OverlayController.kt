@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
@@ -15,29 +16,30 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
+import com.geminiworkspace.pioverlay.data.CallStatus
 import com.geminiworkspace.pioverlay.data.SessionClusterer
 import com.geminiworkspace.pioverlay.data.StreamUiState
 import com.geminiworkspace.pioverlay.ui.OverlayViewBuilder
 import kotlin.math.abs
 
 /**
- * Renders the Pi Mode pseudo-overlay using TYPE_ACCESSIBILITY_OVERLAY (when hosted by
- * AccessibilityService — zero SYSTEM_ALERT_WINDOW needed) or TYPE_APPLICATION_OVERLAY fallback.
+ * Renders the Pi Mode pseudo-overlay using TYPE_ACCESSIBILITY_OVERLAY (zero SYSTEM_ALERT_WINDOW).
  *
  * Calibrated against real Gemini App (`com.google.android.googlequicksearchbox`) DOM geometry:
  * 1. Exact screen-space coordinates (`fitInsetsTypes = 0` on API 30+) matching `boundsInScreen`.
  * 2. Safe viewport clipping between `assistant_robin_chat_header_container.bottom` and
  *    `assistant_chat_history_footer.top` (never bleeds over TopBar, Composer, or IME).
- * 3. Inline pseudo-insertion:
- *    - AGENT_CARD_HEADER: sits in the empty right header band opposite "Thinking / 正在深入思考".
- *    - MESSAGE_TURN_BOTTOM: docks neatly at the bottom-right edge of the latest assistant turn.
- *    - VIEWPORT_TOP_DOCK: docks just below the TopBar on zero-state screens.
- * 4. Fling fade-out + settle fade-in debounce to avoid IPC lag during fast scrolling.
+ * 3. Adaptive Pi Agent modes:
+ *    - STREAMING_CANVAS: while Gemini is responding and whitespace remains below the active turn,
+ *      renders an inline Gemini-aesthetic Pi live command console with streaming token reveal.
+ *    - ACTION_BAR_INLINE: when the turn completes, collapses cleanly into the open slot inside
+ *      the 👍 👎 Share Copy ⋯ [Pi] 🔊 action bar.
+ *    - AGENT_CARD_HEADER / MESSAGE_TURN_BOTTOM / VIEWPORT_TOP_DOCK: smooth fallbacks.
  */
 class OverlayController(
     private val context: Context,
     private val useAccessibilityOverlay: Boolean,
-    private val onRequestStop: () -> Unit,
+    @Suppress("unused") private val onRequestStop: () -> Unit,
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val builder = OverlayViewBuilder(context)
@@ -49,6 +51,8 @@ class OverlayController(
     private var attached = false
 
     private var expanded = false
+    private var liveCanvasMinimizedForTurn = false
+    private var wasStreaming = false
     private var pinnedSessionId: String? = null
     private var showAllSessions = false
     private var expandedCallId: Long? = null
@@ -59,9 +63,46 @@ class OverlayController(
     private var manualX = 24
     private var manualY = 300
     private var lastPillMaxWidthPx: Int? = null
+    private var activeCanvasRect: Rect? = null
+    private var showingLiveCanvas = false
+
+    // Live streaming token reveal + ticking elapsed timers for Pi Live Canvas
+    private val callFirstSeenUptimeMs = HashMap<Long, Long>()
+    private val revealProgress = HashMap<Long, Int>()
+    private var cursorVisible = true
+    private var liveTickScheduled = false
 
     private val flingSettleRunnable = Runnable {
         rootContainer?.animate()?.alpha(1f)?.setDuration(110L)?.start()
+    }
+
+    private val liveTickRunnable = object : Runnable {
+        override fun run() {
+            liveTickScheduled = false
+            if (!attached || !showingLiveCanvas || expanded) return
+
+            cursorVisible = !cursorVisible
+            var needsAnotherTick = false
+            for (call in lastState.calls.take(6)) {
+                val targetLen = (call.argsJson.length + call.outputPreview.length).coerceAtMost(1_000)
+                val current = revealProgress[call.id] ?: 0
+                if (current < targetLen) {
+                    revealProgress[call.id] = (current + 18).coerceAtMost(targetLen)
+                    needsAnotherTick = true
+                }
+                if (call.status == CallStatus.RUNNING) {
+                    needsAnotherTick = true
+                }
+            }
+            if (lastAnchor?.isStreaming == true) {
+                needsAnotherTick = true
+            }
+
+            rebuildContent()
+            if (needsAnotherTick) {
+                scheduleLiveTick()
+            }
+        }
     }
 
     fun resetManualDrag() {
@@ -79,19 +120,38 @@ class OverlayController(
     }
 
     fun render(state: StreamUiState) {
+        val now = SystemClock.uptimeMillis()
+        for (call in state.calls.take(12)) {
+            if (!callFirstSeenUptimeMs.containsKey(call.id)) {
+                callFirstSeenUptimeMs[call.id] = now
+                // Start new calls with a crisp typewriter token reveal
+                revealProgress[call.id] = 12
+            }
+        }
         lastState = state
         if (!attached) return
         rebuildContent()
+        if (showingLiveCanvas && !expanded) {
+            scheduleLiveTick()
+        }
     }
 
     fun updateViewportAnchor(anchor: ViewportAnchor?) {
+        val streamingNow = anchor?.isStreaming == true
+        if (streamingNow && !wasStreaming) {
+            // New streaming turn started -> re-enable inline live canvas automatically
+            liveCanvasMinimizedForTurn = false
+        }
+        wasStreaming = streamingNow
         lastAnchor = anchor
+
         val container = rootContainer ?: return
         val lp = layoutParams ?: return
         if (!attached) return
 
-        // Expanded drawer stays pinned cleanly inside the safe viewport without jumping on scroll
+        // Expanded Trace Drawer stays pinned cleanly inside the safe viewport
         if (expanded) {
+            showingLiveCanvas = false
             container.visibility = View.VISIBLE
             container.clipBounds = null
             val safeVp = anchor?.safeViewportRect
@@ -104,6 +164,10 @@ class OverlayController(
         }
 
         if (userDragged || anchor == null) {
+            if (showingLiveCanvas) {
+                showingLiveCanvas = false
+                rebuildContent()
+            }
             container.visibility = View.VISIBLE
             container.clipBounds = null
             return
@@ -130,10 +194,42 @@ class OverlayController(
             return
         }
 
-        val viewHeight = container.height.takeIf { it > 0 } ?: dp(36)
-        val viewWidth = container.width.takeIf { it > 0 } ?: dp(200)
         val screenWidth = context.resources.displayMetrics.widthPixels
 
+        // Mode A: Inline Pi Live Canvas in the whitespace below Gemini's streaming/thinking turn
+        val canvasRect = anchor.liveCanvasRect
+        if (anchor.anchorMode == AnchorMode.STREAMING_CANVAS && canvasRect != null && !liveCanvasMinimizedForTurn) {
+            val prevCanvas = activeCanvasRect
+            val sizeChanged = prevCanvas == null ||
+                abs(prevCanvas.width() - canvasRect.width()) > dp(8) ||
+                abs(prevCanvas.height() - canvasRect.height()) > dp(24)
+            activeCanvasRect = Rect(canvasRect)
+
+            val needsRebuild = !showingLiveCanvas || sizeChanged
+            showingLiveCanvas = true
+            if (needsRebuild) {
+                rebuildContent()
+                scheduleLiveTick()
+            }
+
+            container.visibility = View.VISIBLE
+            container.clipBounds = null
+            val desiredEndMargin = (screenWidth - canvasRect.right).coerceAtLeast(dp(12))
+            updateWindowPosition(container, lp, desiredEndMargin, canvasRect.top)
+            return
+        }
+
+        // Transitioning out of Live Canvas -> switch back to compact pill cleanly
+        if (showingLiveCanvas) {
+            showingLiveCanvas = false
+            activeCanvasRect = null
+            mainHandler.removeCallbacks(liveTickRunnable)
+            liveTickScheduled = false
+            rebuildContent()
+        }
+
+        val viewHeight = container.height.takeIf { it > 0 } ?: dp(34)
+        val viewWidth = container.width.takeIf { it > 0 } ?: dp(180)
         val anchorRect = anchor.anchorRect
         val slotRect = anchor.actionBarSlotRect
         val desiredTop: Int
@@ -142,25 +238,22 @@ class OverlayController(
 
         when {
             anchor.anchorMode == AnchorMode.ACTION_BAR_INLINE && slotRect != null -> {
-                // Center vertically in 👍 👎 Share Copy ⋯ [Pi] 🔊 and fit cleanly inside the open gap
                 desiredTop = slotRect.centerY() - (viewHeight / 2)
                 desiredEndMargin = (screenWidth - slotRect.right + dp(4)).coerceAtLeast(dp(8))
                 desiredMaxPillWidthPx = (slotRect.width() - dp(8)).coerceAtLeast(dp(72))
             }
-            anchorRect != null && anchor.anchorMode == AnchorMode.AGENT_CARD_HEADER -> {
-                // Sits cleanly on the right side of the "正在深入思考 / Thinking" header row
+            anchorRect != null && (anchor.anchorMode == AnchorMode.AGENT_CARD_HEADER ||
+                anchor.anchorMode == AnchorMode.STREAMING_CANVAS) -> {
                 desiredTop = anchorRect.top + dp(6)
                 desiredEndMargin = (screenWidth - anchorRect.right).coerceAtLeast(dp(12))
                 desiredMaxPillWidthPx = null
             }
             anchorRect != null && anchor.anchorMode == AnchorMode.MESSAGE_TURN_BOTTOM -> {
-                // Anchors flush to the bottom-right of the latest assistant response container
                 desiredTop = (anchorRect.bottom - viewHeight - dp(6)).coerceAtLeast(anchorRect.top + dp(4))
                 desiredEndMargin = (screenWidth - anchorRect.right).coerceAtLeast(dp(12))
                 desiredMaxPillWidthPx = null
             }
             else -> {
-                // Zero-state fallback: dock cleanly below Gemini TopBar
                 desiredTop = safeVp.top + dp(8)
                 desiredEndMargin = dp(16)
                 desiredMaxPillWidthPx = null
@@ -173,8 +266,6 @@ class OverlayController(
         }
 
         val desiredBottom = desiredTop + viewHeight
-
-        // Completely outside safe viewport (above TopBar or below Composer/IME) -> hide
         if (desiredBottom <= safeVp.top || desiredTop >= safeVp.bottom) {
             container.visibility = View.GONE
             return
@@ -182,7 +273,6 @@ class OverlayController(
 
         container.visibility = View.VISIBLE
 
-        // Apply dynamic viewport clipping when partially crossing TopBar or Composer/IME edge
         val clipTop = (safeVp.top - desiredTop).coerceAtLeast(0)
         val clipBottom = (viewHeight - (desiredBottom - safeVp.bottom).coerceAtLeast(0))
             .coerceIn(clipTop, viewHeight)
@@ -198,7 +288,15 @@ class OverlayController(
 
     fun destroy() {
         mainHandler.removeCallbacks(flingSettleRunnable)
+        mainHandler.removeCallbacks(liveTickRunnable)
+        liveTickScheduled = false
         detachOverlay()
+    }
+
+    private fun scheduleLiveTick() {
+        if (liveTickScheduled) return
+        liveTickScheduled = true
+        mainHandler.postDelayed(liveTickRunnable, 160L)
     }
 
     private fun updateWindowPosition(
@@ -241,7 +339,6 @@ class OverlayController(
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                // Critical: prevent WindowManager from offsetting lp.y by status bar height
                 fitInsetsTypes = 0
             }
         }
@@ -264,6 +361,9 @@ class OverlayController(
     }
 
     private fun detachOverlay() {
+        mainHandler.removeCallbacks(liveTickRunnable)
+        liveTickScheduled = false
+        showingLiveCanvas = false
         val container = rootContainer ?: return
         try {
             windowManager.removeView(container)
@@ -278,53 +378,90 @@ class OverlayController(
         val container = rootContainer ?: return
         val cluster = SessionClusterer.cluster(lastState.calls, pinnedSessionId)
 
-        val contentView: View = if (expanded) {
-            container.clipBounds = null
-            container.visibility = View.VISIBLE
-            container.alpha = 1f
-            builder.buildDrawer(
-                state = lastState,
-                cluster = cluster,
-                showAllSessions = showAllSessions,
-                expandedCallId = expandedCallId,
-                isManualPosition = userDragged,
-                onSnapToAnchor = {
-                    userDragged = false
-                    expanded = false
-                    rebuildContent()
-                    updateViewportAnchor(lastAnchor)
-                },
-                onCollapse = {
-                    expanded = false
-                    rebuildContent()
-                    updateViewportAnchor(lastAnchor)
-                },
-                onPinSession = { sid ->
-                    showAllSessions = false
-                    pinnedSessionId = sid
-                    rebuildContent()
-                },
-                onShowAll = {
-                    showAllSessions = true
-                    rebuildContent()
-                },
-                onToggleCall = { id ->
-                    expandedCallId = if (expandedCallId == id) null else id
-                    rebuildContent()
-                },
-            )
-        } else {
-            builder.buildPill(
-                state = lastState,
-                cluster = cluster,
-                maxWidthPx = lastPillMaxWidthPx,
-                onToggleExpand = {
-                    expanded = true
-                    rebuildContent()
-                    updateViewportAnchor(lastAnchor)
-                },
-            ).also { pill ->
-                attachDragBehavior(pill)
+        val contentView: View = when {
+            expanded -> {
+                container.clipBounds = null
+                container.visibility = View.VISIBLE
+                container.alpha = 1f
+                builder.buildDrawer(
+                    state = lastState,
+                    cluster = cluster,
+                    showAllSessions = showAllSessions,
+                    expandedCallId = expandedCallId,
+                    isManualPosition = userDragged,
+                    onSnapToAnchor = {
+                        userDragged = false
+                        expanded = false
+                        rebuildContent()
+                        updateViewportAnchor(lastAnchor)
+                    },
+                    onCollapse = {
+                        expanded = false
+                        rebuildContent()
+                        updateViewportAnchor(lastAnchor)
+                    },
+                    onPinSession = { sid ->
+                        showAllSessions = false
+                        pinnedSessionId = sid
+                        rebuildContent()
+                    },
+                    onShowAll = {
+                        showAllSessions = true
+                        rebuildContent()
+                    },
+                    onToggleCall = { id ->
+                        expandedCallId = if (expandedCallId == id) null else id
+                        rebuildContent()
+                    },
+                )
+            }
+            showingLiveCanvas && activeCanvasRect != null -> {
+                val rect = activeCanvasRect!!
+                val now = SystemClock.uptimeMillis()
+                val elapsedMap = HashMap<Long, Long>()
+                for (call in lastState.calls.take(6)) {
+                    val start = callFirstSeenUptimeMs[call.id] ?: now
+                    elapsedMap[call.id] = (now - start).coerceAtLeast(call.durationMs)
+                }
+                builder.buildLiveCanvas(
+                    state = lastState,
+                    cluster = cluster,
+                    canvasWidthPx = rect.width(),
+                    maxCanvasHeightPx = rect.height(),
+                    expandedCallId = expandedCallId,
+                    liveElapsedMs = elapsedMap,
+                    revealChars = revealProgress,
+                    cursorVisible = cursorVisible,
+                    onToggleCall = { id ->
+                        expandedCallId = if (expandedCallId == id) null else id
+                        rebuildContent()
+                    },
+                    onOpenFullDrawer = {
+                        expanded = true
+                        rebuildContent()
+                        updateViewportAnchor(lastAnchor)
+                    },
+                    onMinimize = {
+                        liveCanvasMinimizedForTurn = true
+                        showingLiveCanvas = false
+                        rebuildContent()
+                        updateViewportAnchor(lastAnchor)
+                    },
+                )
+            }
+            else -> {
+                builder.buildPill(
+                    state = lastState,
+                    cluster = cluster,
+                    maxWidthPx = lastPillMaxWidthPx,
+                    onToggleExpand = {
+                        expanded = true
+                        rebuildContent()
+                        updateViewportAnchor(lastAnchor)
+                    },
+                ).also { pill ->
+                    attachDragBehavior(pill)
+                }
             }
         }
 
