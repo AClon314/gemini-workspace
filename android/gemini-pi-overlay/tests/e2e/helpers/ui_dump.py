@@ -1,14 +1,16 @@
-"""UIAutomator XML parsing and Gemini Robin node selectors."""
+"""UIAutomator XML parsing, dumpsys window overlay parser, and Gemini Robin selectors."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Iterable
 import xml.etree.ElementTree as ET
 
 from helpers.geometry import Rect, parse_bounds
 
 GEMINI_PACKAGE = "com.google.android.googlequicksearchbox"
+GEMINI_LAUNCHER_PACKAGE = "com.google.android.apps.bard"
 OVERLAY_PACKAGE_DEFAULT = "com.geminiworkspace.pioverlay"
 
 # Verified Gemini Robin resource IDs (requires flagIncludeNotImportantViews in AccessibilityService)
@@ -26,6 +28,12 @@ IDS = {
     "user_message": f"{GEMINI_PACKAGE}:id/assistant_robin_user_message_text",
 }
 
+_DRAWER_DESCS = {"打开边栏", "Open sidebar", "Open menu", "打开菜单"}
+_FRAME_RE = re.compile(r"frame=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
+_CUTOUT_RE = re.compile(r"layoutInDisplayCutoutMode=(\S+)")
+_VIS_RE = re.compile(r"mViewVisibility=(0x[0-9a-fA-F]+|\d+)")
+_HAVE_FRAME_RE = re.compile(r"mHaveFrame=(true|false)")
+
 
 @dataclass(frozen=True)
 class UiNode:
@@ -42,15 +50,31 @@ class UiNode:
         return self.resource_id == full_id
 
 
+@dataclass(frozen=True)
+class OverlayWindowInfo:
+    package: str
+    visible: bool
+    have_frame: bool
+    frame: Rect | None
+    cutout_mode: str | None = None
+
+    @property
+    def is_showing(self) -> bool:
+        return self.visible and self.have_frame and self.frame is not None and self.frame.is_valid
+
+
 def parse_ui_dump(xml_text: str) -> list[UiNode]:
-    """Parse raw `uiautomator dump` XML into UiNode objects."""
+    """Parse raw `uiautomator dump` XML into UiNode objects (strips trailing adb notice)."""
     start = xml_text.find("<?xml")
     if start == -1:
         start = xml_text.find("<hierarchy")
     if start == -1:
         raise ValueError("No XML hierarchy found in uiautomator dump output")
 
-    root = ET.fromstring(xml_text[start:])
+    end = xml_text.rfind("</hierarchy>")
+    xml_slice = xml_text[start : end + len("</hierarchy>")] if end != -1 else xml_text[start:]
+
+    root = ET.fromstring(xml_slice)
     nodes: list[UiNode] = []
     for elem in root.iter("node"):
         raw_bounds = elem.attrib.get("bounds", "")
@@ -75,6 +99,38 @@ def parse_ui_dump(xml_text: str) -> list[UiNode]:
     return nodes
 
 
+def parse_overlay_window(
+    dumpsys_window_text: str,
+    overlay_package: str = OVERLAY_PACKAGE_DEFAULT,
+) -> OverlayWindowInfo | None:
+    """Extract ACCESSIBILITY_OVERLAY window state and exact frame from `dumpsys window windows`."""
+    blocks = re.split(r"\n\s*Window #\d+\s+", dumpsys_window_text)
+    marker = f"package={overlay_package}"
+    for block in blocks:
+        if marker not in block or "ACCESSIBILITY_OVERLAY" not in block:
+            continue
+        vis_match = _VIS_RE.search(block)
+        have_frame_match = _HAVE_FRAME_RE.search(block)
+        frame_match = _FRAME_RE.search(block)
+        cutout_match = _CUTOUT_RE.search(block)
+
+        visible = vis_match.group(1) in {"0x0", "0"} if vis_match else False
+        have_frame = have_frame_match.group(1) == "true" if have_frame_match else False
+        frame = (
+            Rect(*(int(g) for g in frame_match.groups()))
+            if frame_match
+            else None
+        )
+        return OverlayWindowInfo(
+            package=overlay_package,
+            visible=visible,
+            have_frame=have_frame,
+            frame=frame,
+            cutout_mode=cutout_match.group(1) if cutout_match else None,
+        )
+    return None
+
+
 def find_by_id(nodes: Iterable[UiNode], full_id: str) -> list[UiNode]:
     return [n for n in nodes if n.matches_id(full_id)]
 
@@ -82,6 +138,13 @@ def find_by_id(nodes: Iterable[UiNode], full_id: str) -> list[UiNode]:
 def find_first_by_id(nodes: Iterable[UiNode], full_id: str) -> UiNode | None:
     for n in nodes:
         if n.matches_id(full_id):
+            return n
+    return None
+
+
+def find_drawer_open_button(nodes: Iterable[UiNode]) -> UiNode | None:
+    for n in nodes:
+        if n.content_desc.strip() in _DRAWER_DESCS:
             return n
     return None
 

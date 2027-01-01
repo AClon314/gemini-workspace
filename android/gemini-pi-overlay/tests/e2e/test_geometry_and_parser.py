@@ -1,4 +1,4 @@
-"""Offline deterministic tests for UI dump parsing, geometry math, and turn isolation."""
+"""Offline deterministic tests for UI dump parsing, dumpsys window, geometry, and turn isolation."""
 
 from __future__ import annotations
 
@@ -16,10 +16,12 @@ from helpers.ui_dump import (
     IDS,
     OVERLAY_PACKAGE_DEFAULT,
     filter_active_turn_calls,
+    find_drawer_open_button,
     find_first_by_id,
     find_overlay_nodes,
     find_thread_items,
     is_streaming,
+    parse_overlay_window,
     parse_ui_dump,
     safe_viewport,
 )
@@ -27,6 +29,7 @@ from helpers.ui_dump import (
 SAMPLE_ROBIN_DUMP = f"""<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
 <hierarchy rotation="0">
   <node package="{GEMINI_PACKAGE}" class="android.widget.FrameLayout" resource-id="{IDS['chat_header']}" bounds="[0,0][1080,283]">
+    <node package="{GEMINI_PACKAGE}" class="android.widget.ImageButton" content-desc="打开边栏" bounds="[67,166][138,237]" />
     <node package="{GEMINI_PACKAGE}" class="android.widget.TextView" text="Gemini" bounds="[140,155][360,234]" />
     <node package="{GEMINI_PACKAGE}" class="android.widget.ImageButton" content-desc="New chat" bounds="[840,150][940,240]" />
   </node>
@@ -43,7 +46,20 @@ SAMPLE_ROBIN_DUMP = f"""<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
     <node package="{GEMINI_PACKAGE}" class="android.view.ViewGroup" resource-id="{GEMINI_PACKAGE}:id/thread_item_1" text="Gemini Workspace 使用情况查询" bounds="[40,320][820,440]" />
   </node>
   <node package="{OVERLAY_PACKAGE_DEFAULT}" class="android.widget.LinearLayout" text="3 cmd" bounds="[560,1820][890,1890]" />
-</hierarchy>
+</hierarchy>UI hierchary dumped to: /dev/tty
+"""
+
+SAMPLE_DUMPSYS_WINDOW = """
+  Window #10 Window{abc u0 com.example.other}:
+    mOwnerUid=10478 showForAllUsers=false package=li.songe.gkd appop=CREATE_ACCESSIBILITY_OVERLAY
+    mAttrs={(0,0)(1x1) gr=TOP START CENTER ty=ACCESSIBILITY_OVERLAY fmt=TRANSLUCENT}
+    mViewVisibility=0x0 mHaveFrame=true mObscured=false
+    Frames: parent=[0,120][1080,2376] frame=[0,120][1,121] last=[0,120][1,121]
+  Window #11 Window{def u0 com.geminiworkspace.pioverlay}:
+    mOwnerUid=10617 showForAllUsers=false package=com.geminiworkspace.pioverlay appop=CREATE_ACCESSIBILITY_OVERLAY
+    mAttrs={(275,165)(wrapxwrap) gr=TOP END CENTER layoutInDisplayCutoutMode=shortEdges ty=ACCESSIBILITY_OVERLAY fmt=TRANSLUCENT}
+    mViewVisibility=0x0 mHaveFrame=true mObscured=false
+    Frames: parent=[0,0][1080,2376] display=[-100000,-100000][100000,100000] frame=[472,165][805,238] last=[472,165][805,238]
 """
 
 
@@ -56,12 +72,20 @@ def test_parse_bounds_valid_and_invalid() -> None:
         parse_bounds("not-a-bounds")
 
 
-def test_safe_viewport_matches_pkg110_baseline() -> None:
+def test_parse_ui_dump_strips_trailing_adb_notice() -> None:
     nodes = parse_ui_dump(SAMPLE_ROBIN_DUMP)
-    vp = safe_viewport(nodes)
-    assert vp == Rect(0, 283, 1080, 2110)
+    assert find_drawer_open_button(nodes) is not None
+    assert safe_viewport(nodes) == Rect(0, 283, 1080, 2110)
     assert is_streaming(nodes) is True
     assert len(find_thread_items(nodes)) == 1
+
+
+def test_parse_overlay_window_extracts_exact_frame() -> None:
+    info = parse_overlay_window(SAMPLE_DUMPSYS_WINDOW, OVERLAY_PACKAGE_DEFAULT)
+    assert info is not None
+    assert info.is_showing is True
+    assert info.frame == Rect(472, 165, 805, 238)
+    assert info.cutout_mode == "shortEdges"
 
 
 def test_action_bar_inline_slot_has_no_overlap() -> None:
@@ -96,43 +120,18 @@ def test_streaming_canvas_collapses_when_space_is_tight() -> None:
     canvas = streaming_canvas_region(turn, footer_normal)
     assert canvas == Rect(61, 908, 1019, 2086)
 
-    # Simulate IME keyboard pushed up close to turn bottom
     footer_ime = Rect(0, 1000, 1080, 2376)
     assert streaming_canvas_region(turn, footer_ime, min_height=120) is None
 
 
 def test_single_turn_isolation_filters_reused_mcp_session_calls() -> None:
     calls = [
-        {
-            "id": 100,
-            "session_id": "shared-sess-1",
-            "status": "DONE",
-            "binding": {"turn_hash": "turn_prev"},
-        },
-        {
-            "id": 101,
-            "session_id": "shared-sess-1",
-            "status": "DONE",
-            "binding": {"turn_hash": "turn_curr"},
-        },
-        {
-            "id": 102,
-            "session_id": "shared-sess-2",
-            "status": "RUNNING",
-            "binding": None,
-        },
-        {
-            "id": 103,
-            "session_id": "shared-sess-1",
-            "status": "DONE",
-            "binding": None,
-        },
+        {"id": 100, "session_id": "shared-sess-1", "status": "DONE", "binding": {"turn_hash": "turn_prev"}},
+        {"id": 101, "session_id": "shared-sess-1", "status": "DONE", "binding": {"turn_hash": "turn_curr"}},
+        {"id": 102, "session_id": "shared-sess-2", "status": "RUNNING", "binding": None},
+        {"id": 103, "session_id": "shared-sess-1", "status": "DONE", "binding": None},
     ]
-    isolated = filter_active_turn_calls(
-        calls=calls,
-        active_turn_hash="turn_curr",
-        streaming_baseline_call_id=102,
-    )
+    isolated = filter_active_turn_calls(calls=calls, active_turn_hash="turn_curr", streaming_baseline_call_id=102)
     assert [c["id"] for c in isolated] == [101, 102, 103]
 
 
