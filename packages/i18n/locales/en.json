@@ -43,6 +43,8 @@
   "android.a11y.open_settings": "Open Accessibility Settings (Manual)",
   "android.a11y.active": "Accessibility Overlay: ACTIVE — open Gemini",
   "android.a11y.off": "Accessibility Overlay: OFF (use Auto-Enable A11y or Settings)",
+  "android.toast.launch_shizuku": "Start and authorize Shizuku first, then return to start",
+  "android.toast.enable_a11y": "Shizuku unavailable — please enable Gemini Trace in Accessibility Settings",
   "android.dom_probe.prefix": "DOM Probe: {info}",
   "android.option.only_over_gemini": "Show only when Gemini is in foreground",
   "android.option.include_google_app": "Also match Google app (com.google.android.googlequicksearchbox)",

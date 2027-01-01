@@ -126,6 +126,7 @@ export function buildServerInstructions(
     `Local host runtime: "${envInfo.hostLabel}" (${envInfo.osName}, shell: ${envInfo.shellName}). Tools execute directly on the user's machine rather than the cloud sandbox; prefer them for local host work and always pass absolute paths.`,
     `Non-daemon run_command calls wait up to ${holdSeconds}s before returning a background task id; poll with manage_task (Action "status") until completion if needed. Background completion notices are appended to subsequent tool results.`,
     "Batch tools (require absolute `cwd`): `batch_search`, `quick_outline`, `read_slices`, `apply_edits`, and `run_checks`.",
+    "If this connector disconnects (e.g. after a local service restart) and its tools disappear on a later turn, ask the user to mention the connector's @name (such as `@PC`) in their next message to re-activate it.",
   ];
 
   if (options.codeModeEnabled) {

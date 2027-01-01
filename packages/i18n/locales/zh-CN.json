@@ -43,6 +43,8 @@
   "android.a11y.open_settings": "打开无障碍设置（手动）",
   "android.a11y.active": "无障碍悬浮层：运行中 — 打开 Gemini 即可使用",
   "android.a11y.off": "无障碍悬浮层：未启用（可一键启用或手动开启）",
+  "android.toast.launch_shizuku": "请先在 Shizuku 中启动并授权，再返回一键启动",
+  "android.toast.enable_a11y": "未检测到可用 Shizuku，请在无障碍设置中手动开启 Gemini Trace",
   "android.dom_probe.prefix": "DOM 探测：{info}",
   "android.option.only_over_gemini": "仅在 Gemini 前台时显示",
   "android.option.include_google_app": "同时匹配 Google 应用 (com.google.android.googlequicksearchbox)",

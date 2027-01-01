@@ -3,6 +3,7 @@ package com.geminispace.geminitrace.ui
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -25,6 +26,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
 import com.geminispace.geminitrace.data.ActivityStreamClient
 import com.geminispace.geminitrace.data.ConfigStore
 import com.geminispace.geminitrace.data.DeviceKeyAuth
@@ -371,7 +373,7 @@ class MainActivity : Activity() {
             text = I18n.t("android.a11y.open_settings")
             minHeight = dp(48)
             setOnClickListener {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                openAccessibilitySettingsHighlightingSelf()
             }
         })
 
@@ -564,25 +566,45 @@ class MainActivity : Activity() {
         uiScope.launch {
             try {
                 // 1. Ensure Accessibility overlay is active (auto-enable via Shizuku if needed)
-                if (GeminiFocusAccessibilityService.isServiceConnected.value) {
+                var a11yReady = GeminiFocusAccessibilityService.isServiceConnected.value
+                if (a11yReady) {
                     appendLog(I18n.t("android.a11y.active"))
                 } else {
                     val shizuku = ShizukuHelper.currentStatus()
                     if (shizuku.binderAlive && shizuku.permissionGranted) {
                         appendLog(I18n.t("android.shizuku.enabling"))
                         val res = ShizukuHelper.enableAccessibilityViaShizuku(this@MainActivity)
-                        appendLog(
-                            res.fold(
-                                onSuccess = { out ->
-                                    if (out.startsWith("OK")) I18n.t("android.shizuku.enabled")
-                                    else I18n.t("android.shizuku.result", "output" to out)
-                                },
-                                onFailure = { err -> I18n.t("android.shizuku.failed", "error" to (err.message ?: "")) },
-                            ),
+                        res.fold(
+                            onSuccess = { out ->
+                                if (out.startsWith("OK")) {
+                                    a11yReady = true
+                                    appendLog(I18n.t("android.shizuku.enabled"))
+                                } else {
+                                    appendLog(I18n.t("android.shizuku.result", "output" to out))
+                                }
+                            },
+                            onFailure = { err ->
+                                appendLog(I18n.t("android.shizuku.failed", "error" to (err.message ?: "")))
+                            },
                         )
                     } else {
                         appendLog(I18n.t("android.a11y.off"))
                     }
+                }
+
+                if (!a11yReady) {
+                    GeminiFocusAccessibilityService.notifyConfigChanged()
+                    if (launchShizukuApp()) {
+                        val msg = I18n.t("android.toast.launch_shizuku")
+                        appendLog(msg)
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                    } else {
+                        val msg = I18n.t("android.toast.enable_a11y")
+                        appendLog(msg)
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                        openAccessibilitySettingsHighlightingSelf()
+                    }
+                    return@launch
                 }
 
                 // 2. Apply config & test server connection via Device Key Auth
@@ -610,6 +632,35 @@ class MainActivity : Activity() {
                 startBigBtn.isEnabled = true
                 startBigBtn.text = I18n.t("android.action.start")
                 refreshStatus()
+            }
+        }
+    }
+
+    private fun launchShizukuApp(): Boolean {
+        val intent = packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun openAccessibilitySettingsHighlightingSelf() {
+        val componentName = ComponentName(
+            packageName,
+            GeminiFocusAccessibilityService::class.java.name,
+        ).flattenToString()
+        val args = Bundle().apply {
+            putString(":settings:fragment_args_key", componentName)
+        }
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(":settings:fragment_args_key", componentName)
+            putExtra(":settings:show_fragment_args", args)
+        }
+        runCatching { startActivity(intent) }.onFailure {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
     }
@@ -662,5 +713,6 @@ class MainActivity : Activity() {
         private const val STATE_ADVANCED_MODE = "advanced_mode"
         private const val GEMINI_LAUNCHER_PACKAGE = "com.google.android.apps.bard"
         private const val GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox"
+        private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
     }
 }
