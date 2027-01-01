@@ -66,12 +66,23 @@ class GeminiNodeTracker {
     private var cachedTurnHash: String? = null
     private var cachedPromptPreview: String? = null
     private var cachedDomSubagentCount: Int = 0
+    private data class ObservedTurn(
+        val turnHash: String,
+        val promptText: String,
+        var answerSnippet: String? = null,
+    )
+
+    private val observedTurns = ArrayList<ObservedTurn>()
     private var cachedTopBarSlot: Rect? = null
 
     fun setActiveThreadTitle(title: String?) {
         val cleaned = title?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val nextKey = "th_${fnv1a64Hex(cleaned)}"
+        if (nextKey != activeThreadKey) {
+            observedTurns.clear()
+        }
         activeThreadTitle = cleaned
-        activeThreadKey = "th_${fnv1a64Hex(cleaned)}"
+        activeThreadKey = nextKey
     }
 
     fun tryExtractThreadClick(source: AccessibilityNodeInfo?): String? {
@@ -305,22 +316,19 @@ class GeminiNodeTracker {
         val topBarSlot = computeTopBarSlot(header)
         cachedTopBarSlot = topBarSlot
 
-        val contentTurn = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_CONTENT_MESSAGE), safeVp)
+        val contentNodes = root.findAccessibilityNodeInfosByViewId(ID_CONTENT_MESSAGE)
+        val contentTurn = pickBottomMostVisible(contentNodes, safeVp)
         val agentCard = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_AGENT_PROCESSING), safeVp)
         val detectedSubagents = extractDomSubagentCount(agentCard)
         if (detectedSubagents > 0) {
             cachedDomSubagentCount = maxOf(cachedDomSubagentCount, detectedSubagents)
         }
-        val actionsSection = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_ACTIONS_SECTION), safeVp)
         val userMessages = root.findAccessibilityNodeInfosByViewId(ID_USER_MESSAGE_TEXT)
 
-        val refBottomRect = contentTurn?.let { n -> Rect().also { n.getBoundsInScreen(it) } }
-            ?: actionsSection?.let { n -> Rect().also { n.getBoundsInScreen(it) } }
-            ?: agentCard?.let { n -> Rect().also { n.getBoundsInScreen(it) } }
-        val promptText = pickNearestUserPrompt(userMessages, refBottomRect, safeVp)
+        val promptText = pickTurnPromptAtTopBorder(userMessages, contentNodes, safeVp)
         if (!promptText.isNullOrBlank()) {
             cachedPromptPreview = promptText.replace('\n', ' ').trim().take(120)
-                        val nextHash = "t_${fnv1a64Hex(promptText.trim())}"
+            val nextHash = "t_${fnv1a64Hex(promptText.trim())}"
             if (nextHash != cachedTurnHash) {
                 cachedDomSubagentCount = 0
             }
@@ -566,32 +574,121 @@ class GeminiNodeTracker {
         return "$pkg | ${mode.name}(${if (cached) "hit" else "scan"}) | safeVp=$vpStr | anchor=$aStr"
     }
 
-    private fun pickNearestUserPrompt(
-        nodes: List<AccessibilityNodeInfo>?,
-        refRect: Rect?,
+    /**
+     * Resolves which Q&A turn currently intersects the top bar's bottom border (`safeVp.top`).
+     *
+     * Rules:
+     * 1. Pick the bottom-most user prompt whose top is at or above `safeVp.top + 32px`
+     *    (including prompts that have scrolled above the top bar while their answer is still crossing it).
+     * 2. If RecyclerView already recycled that turn's user prompt off the top while its answer container
+     *    is still crossing `safeVp.top`, match the answer snippet or step back from the next visible prompt
+     *    using `observedTurns`, rather than jumping prematurely to a turn below the border.
+     * 3. If no content crosses `safeVp.top` (e.g. top of chat), pick the top-most visible user prompt.
+     */
+    private fun pickTurnPromptAtTopBorder(
+        userNodes: List<AccessibilityNodeInfo>?,
+        contentNodes: List<AccessibilityNodeInfo>?,
         safeVp: Rect,
     ): String? {
-        if (nodes.isNullOrEmpty()) return null
-        var bestAboveText: String? = null
-        var bestAboveBottom = Int.MIN_VALUE
-        var fallbackText: String? = null
-        var fallbackBottom = Int.MIN_VALUE
+        val borderY = safeVp.top
+        val tolerancePx = 32
 
-        for (n in nodes) {
-            if (!n.isVisibleToUser) continue
-            val text = n.text?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-            val r = Rect().also { n.getBoundsInScreen(it) }
-            if (r.isEmpty || r.bottom <= safeVp.top - 40 || r.top >= safeVp.bottom + 40) continue
-            if (r.bottom > fallbackBottom) {
-                fallbackBottom = r.bottom
-                fallbackText = text
+        val prompts = ArrayList<Pair<Rect, String>>()
+        if (!userNodes.isNullOrEmpty()) {
+            for (n in userNodes) {
+                val text = n.text?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                val r = Rect().also { n.getBoundsInScreen(it) }
+                if (r.isEmpty) continue
+                prompts.add(r to text)
             }
-            if (refRect != null && r.top <= refRect.top + 80 && r.bottom > bestAboveBottom) {
-                bestAboveBottom = r.bottom
-                bestAboveText = text
+            prompts.sortBy { it.first.top }
+        }
+
+        val contents = ArrayList<Pair<Rect, AccessibilityNodeInfo>>()
+        if (!contentNodes.isNullOrEmpty()) {
+            for (n in contentNodes) {
+                val r = Rect().also { n.getBoundsInScreen(it) }
+                if (r.isEmpty || r.height() < 24) continue
+                contents.add(r to n)
+            }
+            contents.sortBy { it.first.top }
+        }
+
+        // Record observed turns & prompt->answer associations in vertical order
+        for (i in prompts.indices) {
+            val (pRect, pText) = prompts[i]
+            val nextPromptTop = prompts.getOrNull(i + 1)?.first?.top ?: Int.MAX_VALUE
+            val matchingContent = contents.firstOrNull { (cRect, _) ->
+                cRect.top >= pRect.top - 24 && cRect.top < nextPromptTop - 16
+            }
+            val snippet = matchingContent?.second?.let { extractAnswerSnippet(it) }
+            recordObservedTurn(pText, snippet, beforePromptText = prompts.getOrNull(i + 1)?.second)
+        }
+
+        // 1. Bottom-most user prompt whose top has reached or passed the top bar's bottom border
+        val activeAtOrAboveBorder = prompts.lastOrNull { (r, _) -> r.top <= borderY + tolerancePx }
+        if (activeAtOrAboveBorder != null) {
+            return activeAtOrAboveBorder.second
+        }
+
+        // 2. No prompt at/above border: check if an answer block is crossing the top border
+        val crossingContent = contents.firstOrNull { (r, _) ->
+            r.top <= borderY + tolerancePx && r.bottom > borderY
+        }
+        if (crossingContent != null) {
+            val snippet = extractAnswerSnippet(crossingContent.second)
+            if (snippet != null) {
+                observedTurns.firstOrNull { it.answerSnippet == snippet }?.let { return it.promptText }
+            }
+            val firstBelowPrompt = prompts.firstOrNull { (r, _) -> r.top >= crossingContent.first.bottom - 48 }
+            if (firstBelowPrompt != null) {
+                val nextHash = "t_${fnv1a64Hex(firstBelowPrompt.second)}"
+                val idx = observedTurns.indexOfFirst { it.turnHash == nextHash }
+                if (idx > 0) {
+                    return observedTurns[idx - 1].promptText
+                }
+            }
+            // Don't prematurely switch to a prompt that is still below this answer
+            return null
+        }
+
+        // 3. Top of conversation (first prompt starts below border)
+        return prompts.firstOrNull { (r, _) -> r.top < safeVp.bottom }?.second
+    }
+
+    private fun recordObservedTurn(promptText: String, answerSnippet: String?, beforePromptText: String?) {
+        val hash = "t_${fnv1a64Hex(promptText)}"
+        val existingIdx = observedTurns.indexOfFirst { it.turnHash == hash }
+        if (existingIdx >= 0) {
+            if (!answerSnippet.isNullOrBlank() && observedTurns[existingIdx].answerSnippet.isNullOrBlank()) {
+                observedTurns[existingIdx].answerSnippet = answerSnippet
+            }
+            return
+        }
+        val entry = ObservedTurn(hash, promptText, answerSnippet)
+        if (beforePromptText != null) {
+            val nextHash = "t_${fnv1a64Hex(beforePromptText)}"
+            val nextIdx = observedTurns.indexOfFirst { it.turnHash == nextHash }
+            if (nextIdx >= 0) {
+                observedTurns.add(nextIdx, entry)
+                trimObservedTurns()
+                return
             }
         }
-        return bestAboveText ?: fallbackText
+        observedTurns.add(entry)
+        trimObservedTurns()
+    }
+
+    private fun trimObservedTurns() {
+        while (observedTurns.size > 60) {
+            observedTurns.removeAt(0)
+        }
+    }
+
+    private fun extractAnswerSnippet(node: AccessibilityNodeInfo): String? {
+        val parts = ArrayList<String>()
+        collectTexts(node, parts, maxNodes = 12)
+        return parts.joinToString(" ").replace(Regex("\\s+"), " ").trim().take(80).takeIf { it.length >= 8 }
     }
 
     private fun collectFirstText(node: AccessibilityNodeInfo?): String? {

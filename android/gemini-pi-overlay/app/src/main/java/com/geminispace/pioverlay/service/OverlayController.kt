@@ -212,6 +212,8 @@ class OverlayController(
         val prevWasStreaming = wasStreaming
         val prevThreadKey = lastAnchor?.activeThreadKey
         val nextThreadKey = anchor?.activeThreadKey
+        val prevTurnHash = lastAnchor?.activeTurnHash
+        val nextTurnHash = anchor?.activeTurnHash
         if (nextThreadKey != prevThreadKey && nextThreadKey != null) {
             expandedLiveCallId = null
             streamingBaselineCallId = lastState.calls
@@ -232,7 +234,7 @@ class OverlayController(
             return
         }
 
-        if (prevWasStreaming && !streamingNow) {
+        if ((prevWasStreaming && !streamingNow) || nextTurnHash != prevTurnHash || nextThreadKey != prevThreadKey) {
             rebuildContent()
         }
 
