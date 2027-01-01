@@ -13,6 +13,9 @@ export interface ActivityCallRecord {
   durationMs: number;
   isError: boolean;
   status: ActivityCallStatus;
+  argsTokens?: number;
+  genMs?: number | null;
+  toksPerSec?: number | null;
 }
 
 export interface ActivitySessionSummary {

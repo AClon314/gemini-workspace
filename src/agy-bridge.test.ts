@@ -98,6 +98,7 @@ test(
       listenPort: 0,
       publicBaseUrl: "http://127.0.0.1:19999",
       allowedHosts: ["127.0.0.1", "localhost"],
+      hostLabel: "test-host",
       oauth: {
         ownerToken,
         accessTokenTtlSeconds: 3600,
@@ -132,6 +133,8 @@ test(
       activity: {
         enabled: true,
         maxCalls: 200,
+        storageRetentionDays: 30,
+        clientWindowDays: 7,
         allowedOrigins: [],
         eventBufferSize: 200,
         sseHeartbeatMs: 15_000,

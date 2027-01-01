@@ -412,7 +412,8 @@ class OverlayViewBuilder(private val context: Context) {
                 })
 
                 addView(TextView(context).apply {
-                    text = SessionClusterer.formatDuration(elapsedMs)
+                    val tokSuffix = call.toksPerSec?.takeIf { it > 0.1 }?.let { " · ${formatToksPerSec(it)}" } ?: ""
+                    text = "${SessionClusterer.formatDuration(elapsedMs)}$tokSuffix"
                     setTextColor(if (isRunning) p.accent else p.muted)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                     typeface = Typeface.MONOSPACE
@@ -893,7 +894,9 @@ class OverlayViewBuilder(private val context: Context) {
                 })
 
                 addView(TextView(context).apply {
-                    text = if (call.status == CallStatus.RUNNING) "running" else SessionClusterer.formatDuration(call.durationMs)
+                    val durText = if (call.status == CallStatus.RUNNING) "running" else SessionClusterer.formatDuration(call.durationMs)
+                    val tokSuffix = call.toksPerSec?.takeIf { it > 0.1 }?.let { " · ${formatToksPerSec(it)}" } ?: ""
+                    text = "$durText$tokSuffix"
                     setTextColor(p.muted)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 })

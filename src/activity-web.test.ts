@@ -65,6 +65,60 @@ test("ActivityStore tracks running -> ok/error lifecycle and replays events with
   }
 });
 
+test("ActivityStore computes server-side tok/s for >=30 token calls and filters <30 token calls", () => {
+  const dir = createTempDir();
+  const store = new ActivityStore(dir, 100, 50);
+  try {
+    const t0 = 1_700_000_000_000;
+    // First call in session has no prior finish timestamp -> toksPerSec is null
+    const c1 = store.startCall({
+      mcpSessionId: "sess-tok",
+      tool: "read_file",
+      args: { Path: "/tmp/example.ts" },
+      nowMs: t0,
+    });
+    assert.equal(c1.toksPerSec, null);
+    assert.equal(c1.genMs, null);
+    store.finishCall(c1.id, { outputText: "ok", durationMs: 50, isError: false, nowMs: t0 + 50 });
+
+    // Second call has <30 tokens -> filtered out (toksPerSec remains null)
+    const c2 = store.startCall({
+      mcpSessionId: "sess-tok",
+      tool: "read_file",
+      args: { Path: "/tmp/b.ts" },
+      nowMs: t0 + 2_050,
+    });
+    assert.ok(c2.argsTokens < 30);
+    assert.equal(c2.genMs, 2_000);
+    assert.equal(c2.toksPerSec, null);
+    store.finishCall(c2.id, { outputText: "ok", durationMs: 20, isError: false, nowMs: t0 + 2_070 });
+
+    // Third call has >=30 tokens after a 2000ms generation gap -> computes tok/s and persists to SQLite
+    const bigPayload = "const value = 12345;\n".repeat(25);
+    const c3 = store.startCall({
+      mcpSessionId: "sess-tok",
+      tool: "write_file",
+      args: { Path: "/tmp/out.ts", Content: bigPayload },
+      nowMs: t0 + 4_070,
+    });
+    assert.ok(c3.argsTokens >= 30);
+    assert.equal(c3.genMs, 2_000);
+    assert.ok(c3.toksPerSec !== null && c3.toksPerSec > 10);
+    const finished3 = store.finishCall(c3.id, { outputText: "written", durationMs: 30, isError: false, nowMs: t0 + 4_100 });
+    assert.equal(finished3?.toksPerSec, c3.toksPerSec);
+
+    // Verify persisted in SQLite across listCalls
+    const listed = store.listCalls({ mcpSessionId: "sess-tok", includeAll: true });
+    const persisted3 = listed.find((c) => c.id === c3.id);
+    assert.equal(persisted3?.argsTokens, c3.argsTokens);
+    assert.equal(persisted3?.genMs, 2_000);
+    assert.equal(persisted3?.toksPerSec, c3.toksPerSec);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("Activity web API enforces read-only token separation, rejects query tokens, checks Origin allowlist, and streams SSE", async () => {
   const dir = createTempDir();
   const store = new ActivityStore(dir, 100, 50);

@@ -37,7 +37,6 @@ data class ViewportAnchor(
     val activeTurnHash: String? = null,
     val activePromptPreview: String? = null,
     val domSubagentCount: Int = 0,
-    val activeResponseEstimatedTokens: Double = 0.0,
     val anchorMode: AnchorMode,
     val isStreaming: Boolean,
     val isFlinging: Boolean,
@@ -67,7 +66,6 @@ class GeminiNodeTracker {
     private var cachedTurnHash: String? = null
     private var cachedPromptPreview: String? = null
     private var cachedDomSubagentCount: Int = 0
-    private var cachedResponseTokens: Double = 0.0
     private var cachedTopBarSlot: Rect? = null
 
     fun setActiveThreadTitle(title: String?) {
@@ -150,7 +148,6 @@ class GeminiNodeTracker {
                         activeTurnHash = cachedTurnHash,
                         activePromptPreview = cachedPromptPreview,
                         domSubagentCount = cachedDomSubagentCount,
-                        activeResponseEstimatedTokens = cachedResponseTokens,
                         anchorMode = effectiveMode,
                         isStreaming = cachedStreaming,
                         isFlinging = isFlinging,
@@ -224,7 +221,6 @@ class GeminiNodeTracker {
                             activeTurnHash = cachedTurnHash,
                             activePromptPreview = cachedPromptPreview,
                             domSubagentCount = cachedDomSubagentCount,
-                            activeResponseEstimatedTokens = cachedResponseTokens,
                             anchorMode = effectiveMode,
                             isStreaming = cachedStreaming,
                             isFlinging = isFlinging,
@@ -310,8 +306,6 @@ class GeminiNodeTracker {
         cachedTopBarSlot = topBarSlot
 
         val contentTurn = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_CONTENT_MESSAGE), safeVp)
-        val estimatedTokens = estimateNodeTokens(contentTurn)
-        cachedResponseTokens = estimatedTokens
         val agentCard = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_AGENT_PROCESSING), safeVp)
         val detectedSubagents = extractDomSubagentCount(agentCard)
         if (detectedSubagents > 0) {
@@ -361,7 +355,6 @@ class GeminiNodeTracker {
                         activeTurnHash = cachedTurnHash,
                         activePromptPreview = cachedPromptPreview,
                         domSubagentCount = cachedDomSubagentCount,
-                        activeResponseEstimatedTokens = estimatedTokens,
                         anchorMode = AnchorMode.STREAMING_CANVAS,
                         isStreaming = true,
                         isFlinging = isFlinging,
@@ -389,7 +382,6 @@ class GeminiNodeTracker {
                     activeTurnHash = cachedTurnHash,
                     activePromptPreview = cachedPromptPreview,
                     domSubagentCount = cachedDomSubagentCount,
-                    activeResponseEstimatedTokens = estimatedTokens,
                     anchorMode = AnchorMode.AGENT_CARD_HEADER,
                     isStreaming = true,
                     isFlinging = isFlinging,
@@ -417,7 +409,6 @@ class GeminiNodeTracker {
             activeTurnHash = cachedTurnHash,
             activePromptPreview = cachedPromptPreview,
             domSubagentCount = cachedDomSubagentCount,
-            activeResponseEstimatedTokens = estimatedTokens,
             anchorMode = AnchorMode.VIEWPORT_TOP_DOCK,
             isStreaming = isStreaming,
             isFlinging = isFlinging,
@@ -432,7 +423,6 @@ class GeminiNodeTracker {
         cachedAnchorNode = null
         cachedAnchorMode = AnchorMode.VIEWPORT_TOP_DOCK
         cachedStreaming = false
-        cachedResponseTokens = 0.0
         rapidScrollCount = 0
     }
 
@@ -447,45 +437,6 @@ class GeminiNodeTracker {
         if (!stopBtn.isVisibleToUser) return false
         val r = Rect().also { stopBtn.getBoundsInScreen(it) }
         return !r.isEmpty
-    }
-
-    /**
-     * Lightweight CJK + Latin token estimator for the visible assistant response container.
-     * CJK characters ~= 1.0 token each; non-CJK non-whitespace chars ~= 0.25 token each.
-     */
-    private fun estimateNodeTokens(node: AccessibilityNodeInfo?): Double {
-        if (node == null) return 0.0
-        var cjkChars = 0
-        var latinChars = 0
-        var visited = 0
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(node)
-        while (queue.isNotEmpty() && visited < 240) {
-            val cur = queue.removeFirst()
-            visited += 1
-            val txt = cur.text?.toString()
-            if (!txt.isNullOrEmpty()) {
-                for (ch in txt) {
-                    if (ch.isWhitespace()) continue
-                    val code = ch.code
-                    if ((code in 0x4E00..0x9FFF) ||
-                        (code in 0x3400..0x4DBF) ||
-                        (code in 0x3040..0x30FF) ||
-                        (code in 0xAC00..0xD7AF) ||
-                        (code in 0xFF00..0xFFEF)
-                    ) {
-                        cjkChars += 1
-                    } else {
-                        latinChars += 1
-                    }
-                }
-            }
-            val count = cur.childCount
-            for (i in 0 until count) {
-                cur.getChild(i)?.let { queue.addLast(it) }
-            }
-        }
-        return cjkChars * 1.0 + latinChars * 0.25
     }
 
     private fun findFirstById(root: AccessibilityNodeInfo, viewId: String): AccessibilityNodeInfo? {

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- All geometry strictly inside the 66x66 safe zone [21..87] for crisp adaptive masking -->
+
+    <!-- Crisp pure-white Gemini four-point sparkle star (upper-left) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M43,27C44.3,37.2 49.8,42.7 60,44C49.8,45.3 44.3,50.8 43,61C41.7,50.8 36.2,45.3 26,44C36.2,42.7 41.7,37.2 43,27Z" />
+
+    <!-- High-contrast pure-white magnifying glass lens ring (lower-right, cleanly separated) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.4"
+        android:pathData="M63,51.5A9.5,9.5 0 1,0 63,70.5A9.5,9.5 0 1,0 63,51.5Z" />
+
+    <!-- Subtle inner lens highlight arc -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.85"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:pathData="M58.5,58.5A5.2,5.2 0 0,1 62.5,55.8" />
+
+    <!-- Bold pure-white magnifying glass handle -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:pathData="M70.2,68.2L79.5,77.5" />
+</vector>

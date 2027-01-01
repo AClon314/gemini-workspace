@@ -26,6 +26,7 @@ function buildConfig(root: string, codeModeEnabled: boolean): ServerConfig {
     listenPort: 0,
     publicBaseUrl: "http://127.0.0.1:19999",
     allowedHosts: ["127.0.0.1", "localhost"],
+    hostLabel: "test-host",
     oauth: {
       ownerToken: "test-owner-password-at-least-16-chars",
       accessTokenTtlSeconds: 3600,
@@ -53,6 +54,8 @@ function buildConfig(root: string, codeModeEnabled: boolean): ServerConfig {
     activity: {
       enabled: false,
       maxCalls: 200,
+      storageRetentionDays: 30,
+      clientWindowDays: 7,
       allowedOrigins: [],
       eventBufferSize: 200,
       sseHeartbeatMs: 15_000,

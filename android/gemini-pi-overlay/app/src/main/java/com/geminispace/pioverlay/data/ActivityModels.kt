@@ -86,6 +86,9 @@ data class ActivityCallRecord(
     val durationMs: Long,
     val isError: Boolean,
     val status: CallStatus,
+    val argsTokens: Int = 0,
+    val genMs: Long? = null,
+    val toksPerSec: Double? = null,
     val binding: TraceBinding? = null,
 ) {
     companion object {
@@ -95,6 +98,9 @@ data class ActivityCallRecord(
             val id = obj.optLong("id", 0L)
             val rawBinding = TraceBinding.fromJson(obj.optJSONObject("binding"))
                 ?.let { if (it.callId == 0L) it.copy(callId = id) else it }
+            val rawGenMs = if (obj.isNull("genMs")) null else obj.optLong("genMs", -1L).takeIf { it >= 0L }
+            val rawToks = if (obj.isNull("toksPerSec")) null else obj.optDouble("toksPerSec", Double.NaN)
+                .takeIf { !it.isNaN() && it > 0.0 }
             return ActivityCallRecord(
                 id = id,
                 createdAt = createdAt,
@@ -106,6 +112,9 @@ data class ActivityCallRecord(
                 durationMs = obj.optLong("durationMs", 0L),
                 isError = isError,
                 status = CallStatus.from(obj.optString("status", ""), isError),
+                argsTokens = obj.optInt("argsTokens", 0),
+                genMs = rawGenMs,
+                toksPerSec = rawToks,
                 binding = rawBinding,
             )
         }

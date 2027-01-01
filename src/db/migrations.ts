@@ -65,7 +65,10 @@ export function migrateDatabase(sqlite: SqliteDatabase): void {
         output_preview text not null,
         duration_ms integer not null,
         is_error integer not null default 0,
-        status text not null default 'ok'
+        status text not null default 'ok',
+        args_tokens integer not null default 0,
+        gen_ms integer,
+        toks_per_sec real
       );
 
       create index if not exists mcp_activity_calls_session_idx
@@ -113,6 +116,15 @@ export function migrateDatabase(sqlite: SqliteDatabase): void {
     }
     if (!existingCols.has("agent_id")) {
       sqlite.exec("alter table mcp_activity_calls add column agent_id text");
+    }
+    if (!existingCols.has("args_tokens")) {
+      sqlite.exec("alter table mcp_activity_calls add column args_tokens integer not null default 0");
+    }
+    if (!existingCols.has("gen_ms")) {
+      sqlite.exec("alter table mcp_activity_calls add column gen_ms integer");
+    }
+    if (!existingCols.has("toks_per_sec")) {
+      sqlite.exec("alter table mcp_activity_calls add column toks_per_sec real");
     }
 
     const hasActivityLifecycleMigration = sqlite

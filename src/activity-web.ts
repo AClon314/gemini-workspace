@@ -449,7 +449,7 @@ function renderDashboardHtml(data: {
   <summary>
     <span class="badge ${badgeClass}">${badgeText}</span>
     <strong class="tool">${esc(c.tool)}</strong>
-    <span class="meta">session <code>${esc(c.mcpSessionId.slice(0, 8))}</code> · ${c.status === "running" ? "running" : `${c.durationMs} ms`} · ${esc(c.createdAt.replace("T", " ").slice(0, 19))}Z</span>
+    <span class="meta">session <code>${esc(c.mcpSessionId.slice(0, 8))}</code> · ${c.status === "running" ? "running" : `${c.durationMs} ms`}${c.toksPerSec !== null ? ` · ${c.toksPerSec.toFixed(1)} tok/s` : ""} · ${esc(c.createdAt.replace("T", " ").slice(0, 19))}Z</span>
   </summary>
   <div class="payload">
     <div class="lbl">Arguments</div>

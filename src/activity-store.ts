@@ -35,6 +35,9 @@ export interface ActivityCallRecord {
   durationMs: number;
   isError: boolean;
   status: ActivityCallStatus;
+  argsTokens: number;
+  genMs: number | null;
+  toksPerSec: number | null;
   binding?: TraceBinding | null;
 }
 
@@ -85,6 +88,9 @@ export interface ActivityRetentionConfig {
 const MS_PER_DAY = 86_400_000;
 const MAX_ARGS_CHARS = 8_000;
 const MAX_OUTPUT_CHARS = 8_000;
+const MIN_TOKENS_FOR_THROUGHPUT = 30;
+const MIN_GEN_MS = 250;
+const MAX_GEN_MS = 120_000;
 
 export class ActivityStore {
   private readonly database: DatabaseHandle;
@@ -106,6 +112,7 @@ export class ActivityStore {
   private readonly maxEventBufferSize: number;
   private readonly storageRetentionDays: number;
   private readonly clientWindowDays: number;
+  private readonly sessionLastFinishedAtMs = new Map<string, number>();
   private nextEventId = 1;
   private insertCount = 0;
 
@@ -122,8 +129,8 @@ export class ActivityStore {
     this.database = openDatabase(stateDir);
     this.insertStmt = this.database.sqlite.prepare(
       `insert into mcp_activity_calls
-        (created_at, updated_at, mcp_session_id, parent_mcp_session_id, agent_id, tool, args_json, output_preview, duration_ms, is_error, status)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (created_at, updated_at, mcp_session_id, parent_mcp_session_id, agent_id, tool, args_json, output_preview, duration_ms, is_error, status, args_tokens, gen_ms, toks_per_sec)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     this.finishStmt = this.database.sqlite.prepare(
       `update mcp_activity_calls
@@ -134,6 +141,7 @@ export class ActivityStore {
       select
         c.id, c.created_at, c.updated_at, c.mcp_session_id, c.parent_mcp_session_id,
         c.agent_id, c.tool, c.args_json, c.output_preview, c.duration_ms, c.is_error, c.status,
+        c.args_tokens, c.gen_ms, c.toks_per_sec,
         b.thread_key as b_thread_key, b.thread_title as b_thread_title, b.turn_hash as b_turn_hash,
         b.prompt_preview as b_prompt_preview, b.source as b_source, b.bound_at as b_bound_at
       from mcp_activity_calls c
@@ -255,10 +263,14 @@ export class ActivityStore {
     args: Record<string, unknown> | undefined;
     parentMcpSessionId?: string;
     agentId?: string;
+    nowMs?: number;
   }): ActivityCallRecord {
     const sessionId = entry.mcpSessionId?.trim() || "stateless";
-    const now = new Date().toISOString();
-    const argsJson = serializeArgs(entry.args);
+    const nowMs = entry.nowMs ?? Date.now();
+    const now = new Date(nowMs).toISOString();
+    const rawArgsJson = serializeArgsRaw(entry.args);
+    const argsJson = rawArgsJson.slice(0, MAX_ARGS_CHARS);
+    const { argsTokens, genMs, toksPerSec } = this.computeThroughput(sessionId, rawArgsJson, nowMs);
 
     const info = this.insertStmt.run(
       now,
@@ -272,6 +284,9 @@ export class ActivityStore {
       0,
       0,
       "running",
+      argsTokens,
+      genMs,
+      toksPerSec,
     );
     const id = Number(info.lastInsertRowid);
     this.maybePrune();
@@ -289,6 +304,9 @@ export class ActivityStore {
       durationMs: 0,
       isError: false,
       status: "running",
+      argsTokens,
+      genMs,
+      toksPerSec,
     };
 
     this.publish({
@@ -305,9 +323,11 @@ export class ActivityStore {
       outputText: string;
       durationMs: number;
       isError: boolean;
+      nowMs?: number;
     },
   ): ActivityCallRecord | undefined {
-    const updatedAt = new Date().toISOString();
+    const nowMs = update.nowMs ?? Date.now();
+    const updatedAt = new Date(nowMs).toISOString();
     const outputPreview = update.outputText.slice(0, MAX_OUTPUT_CHARS);
     const durationMs = Math.max(0, Math.round(update.durationMs));
     const status: ActivityCallStatus = update.isError ? "error" : "ok";
@@ -324,6 +344,7 @@ export class ActivityStore {
     const row = this.getByIdStmt.get(id) as Record<string, unknown> | undefined;
     if (!row) return undefined;
     const record = mapRow(row);
+    this.sessionLastFinishedAtMs.set(record.mcpSessionId, nowMs);
     this.publish({
       type: "call.finished",
       mcpSessionId: record.mcpSessionId,
@@ -341,13 +362,18 @@ export class ActivityStore {
     isError: boolean;
     parentMcpSessionId?: string;
     agentId?: string;
+    nowMs?: number;
   }): ActivityCallRecord {
     const sessionId = entry.mcpSessionId?.trim() || "stateless";
-    const now = new Date().toISOString();
-    const argsJson = serializeArgs(entry.args);
+    const nowMs = entry.nowMs ?? Date.now();
+    const now = new Date(nowMs).toISOString();
+    const rawArgsJson = serializeArgsRaw(entry.args);
+    const argsJson = rawArgsJson.slice(0, MAX_ARGS_CHARS);
     const outputPreview = entry.outputText.slice(0, MAX_OUTPUT_CHARS);
     const durationMs = Math.max(0, Math.round(entry.durationMs));
     const status: ActivityCallStatus = entry.isError ? "error" : "ok";
+    const startedMs = Math.max(0, nowMs - durationMs);
+    const { argsTokens, genMs, toksPerSec } = this.computeThroughput(sessionId, rawArgsJson, startedMs);
 
     const info = this.insertStmt.run(
       now,
@@ -361,8 +387,12 @@ export class ActivityStore {
       durationMs,
       entry.isError ? 1 : 0,
       status,
+      argsTokens,
+      genMs,
+      toksPerSec,
     );
     const id = Number(info.lastInsertRowid);
+    this.sessionLastFinishedAtMs.set(sessionId, nowMs);
     this.maybePrune();
 
     const record: ActivityCallRecord = {
@@ -378,6 +408,9 @@ export class ActivityStore {
       durationMs,
       isError: entry.isError,
       status,
+      argsTokens,
+      genMs,
+      toksPerSec,
     };
 
     this.publish({
@@ -579,6 +612,28 @@ export class ActivityStore {
     return new Date(Date.now() - days * MS_PER_DAY).toISOString();
   }
 
+  private computeThroughput(
+    sessionId: string,
+    rawArgsJson: string,
+    startedAtMs: number,
+  ): { argsTokens: number; genMs: number | null; toksPerSec: number | null } {
+    const argsTokens = estimateTokens(rawArgsJson);
+    const prevFinishedAtMs = this.sessionLastFinishedAtMs.get(sessionId);
+    if (prevFinishedAtMs === undefined) {
+      return { argsTokens, genMs: null, toksPerSec: null };
+    }
+    const gapMs = startedAtMs - prevFinishedAtMs;
+    if (gapMs < MIN_GEN_MS || gapMs > MAX_GEN_MS) {
+      return { argsTokens, genMs: null, toksPerSec: null };
+    }
+    const genMs = Math.round(gapMs);
+    if (argsTokens < MIN_TOKENS_FOR_THROUGHPUT) {
+      return { argsTokens, genMs, toksPerSec: null };
+    }
+    const toksPerSec = Math.round((argsTokens / (genMs / 1000)) * 10) / 10;
+    return { argsTokens, genMs, toksPerSec };
+  }
+
   private maybePrune(): void {
     this.insertCount += 1;
     const base = this.maxCalls > 0 ? Math.floor(this.maxCalls / 4) : 50;
@@ -594,12 +649,34 @@ function normalizeDays(value: number | undefined, fallback: number): number {
   return Math.max(0, Math.min(3650, Math.floor(value)));
 }
 
-function serializeArgs(args: Record<string, unknown> | undefined): string {
+function serializeArgsRaw(args: Record<string, unknown> | undefined): string {
   try {
-    return JSON.stringify(args ?? {}).slice(0, MAX_ARGS_CHARS);
+    return JSON.stringify(args ?? {});
   } catch {
     return "{}";
   }
+}
+
+export function estimateTokens(text: string): number {
+  if (!text) return 0;
+  let cjkChars = 0;
+  let otherChars = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x20) continue;
+    if (
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0x3400 && code <= 0x4dbf) ||
+      (code >= 0x3040 && code <= 0x30ff) ||
+      (code >= 0xac00 && code <= 0xd7af) ||
+      (code >= 0xff00 && code <= 0xffef)
+    ) {
+      cjkChars += 1;
+    } else {
+      otherChars += 1;
+    }
+  }
+  return Math.round(cjkChars + otherChars * 0.25);
 }
 
 function mapRow(r: Record<string, unknown>): ActivityCallRecord {
@@ -619,6 +696,8 @@ function mapRow(r: Record<string, unknown>): ActivityCallRecord {
         boundAt: String(r.b_bound_at ?? ""),
       }
     : null;
+  const rawGenMs = r.gen_ms === null || r.gen_ms === undefined ? null : Number(r.gen_ms);
+  const rawToks = r.toks_per_sec === null || r.toks_per_sec === undefined ? null : Number(r.toks_per_sec);
   return {
     id: Number(r.id),
     createdAt: String(r.created_at),
@@ -632,6 +711,9 @@ function mapRow(r: Record<string, unknown>): ActivityCallRecord {
     durationMs: Number(r.duration_ms),
     isError,
     status,
+    argsTokens: Number(r.args_tokens ?? 0),
+    genMs: rawGenMs !== null && Number.isFinite(rawGenMs) ? rawGenMs : null,
+    toksPerSec: rawToks !== null && Number.isFinite(rawToks) ? rawToks : null,
     binding,
   };
 }

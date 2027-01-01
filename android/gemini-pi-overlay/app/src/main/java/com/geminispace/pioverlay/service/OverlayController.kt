@@ -82,124 +82,40 @@ class OverlayController(
     private var cursorVisible = true
     private var liveTickScheduled = false
 
-    // Per-turn token throughput (toks/s) tracking: live during streaming, frozen upon completion
-    private data class TurnTokenStats(
-        val firstTokenUptimeMs: Long,
-        var lastUpdateUptimeMs: Long,
-        var baseTokens: Double,
-        var maxTokens: Double,
-        var toksPerSec: Double,
-        var finalized: Boolean,
-    )
+    /**
+     * Pure server-side throughput (tok/s) aggregated from qualifying tool calls (>=30 args tokens)
+     * in the current turn (or thread fallback when idle).
+     */
+    private fun aggregateServerToksPerSec(calls: List<com.geminispace.pioverlay.data.ActivityCallRecord>): Double? {
+        val valid = calls.filter { it.toksPerSec != null && it.toksPerSec > 0.1 }
+        if (valid.isEmpty()) return null
+        var totalTokens = 0L
+        var totalGenMs = 0L
+        for (c in valid) {
+            val gm = c.genMs
+            if (gm != null && gm > 0L && c.argsTokens > 0) {
+                totalTokens += c.argsTokens
+                totalGenMs += gm
+            }
+        }
+        if (totalTokens > 0L && totalGenMs > 0L) {
+            return totalTokens.toDouble() / (totalGenMs.toDouble() / 1000.0)
+        }
+        return valid.first().toksPerSec
+    }
 
-    private val turnTokenStats = LinkedHashMap<String, TurnTokenStats>()
-    private var activeStreamingTurnKey: String? = null
-    private var activeStreamingStats: TurnTokenStats? = null
-
-    private fun updateTurnTokenMetrics(anchor: ViewportAnchor?, streamingNow: Boolean) {
-        val now = SystemClock.uptimeMillis()
+    private fun currentTurnToksPerSec(allowThreadFallback: Boolean = true): Double? {
+        val anchor = lastAnchor
         val turnHash = anchor?.activeTurnHash
-        val tokens = anchor?.activeResponseEstimatedTokens ?: 0.0
-
-        if (streamingNow) {
-            if (!wasStreaming) {
-                // Fresh generation started
-                val key = turnHash ?: "__live__"
-                activeStreamingTurnKey = key
-                activeStreamingStats = if (tokens > 0.5) {
-                    TurnTokenStats(
-                        firstTokenUptimeMs = now,
-                        lastUpdateUptimeMs = now,
-                        baseTokens = tokens,
-                        maxTokens = tokens,
-                        toksPerSec = 0.0,
-                        finalized = false,
-                    )
-                } else {
-                    null
-                }
-            } else {
-                // Continue active generation
-                if (turnHash != null && activeStreamingTurnKey == "__live__") {
-                    activeStreamingTurnKey = turnHash
-                }
-                val stats = activeStreamingStats
-                if (stats == null) {
-                    if (tokens > 0.5) {
-                        activeStreamingStats = TurnTokenStats(
-                            firstTokenUptimeMs = now,
-                            lastUpdateUptimeMs = now,
-                            baseTokens = 0.0,
-                            maxTokens = tokens,
-                            toksPerSec = 0.0,
-                            finalized = false,
-                        )
-                    }
-                } else {
-                    // If the new turn's container replaced an older turn's container, reset baseline
-                    if (tokens < stats.baseTokens) {
-                        stats.baseTokens = 0.0
-                        stats.maxTokens = tokens
-                    }
-                    if (tokens > stats.maxTokens) {
-                        stats.maxTokens = tokens
-                        stats.lastUpdateUptimeMs = now
-                    }
-                    val generated = (stats.maxTokens - stats.baseTokens).coerceAtLeast(0.0)
-                    val elapsedMs = (now - stats.firstTokenUptimeMs).coerceAtLeast(1L)
-                    if (elapsedMs >= 400L && generated >= 2.0) {
-                        stats.toksPerSec = generated / (elapsedMs / 1000.0)
-                    }
-                }
-            }
-            val key = turnHash ?: activeStreamingTurnKey
-            val stats = activeStreamingStats
-            if (key != null && stats != null) {
-                turnTokenStats[key] = stats
-                trimTurnTokenStats()
-            }
-        } else if (wasStreaming) {
-            // Generation just completed -> freeze final toks/s for this turn
-            val stats = activeStreamingStats
-            if (stats != null) {
-                if (tokens > stats.maxTokens) {
-                    stats.maxTokens = tokens
-                    stats.lastUpdateUptimeMs = now
-                }
-                val generated = (stats.maxTokens - stats.baseTokens).coerceAtLeast(0.0)
-                val endMs = maxOf(stats.lastUpdateUptimeMs, stats.firstTokenUptimeMs + 250L)
-                val elapsedMs = (endMs - stats.firstTokenUptimeMs).coerceAtLeast(250L)
-                if (generated >= 2.0) {
-                    stats.toksPerSec = generated / (elapsedMs / 1000.0)
-                }
-                stats.finalized = true
-                val key = turnHash ?: activeStreamingTurnKey
-                if (key != null && key != "__live__") {
-                    turnTokenStats[key] = stats
-                    trimTurnTokenStats()
-                }
-            }
-            activeStreamingStats = null
-            activeStreamingTurnKey = null
+        val turnCalls = lastState.calls.filter { call ->
+            (turnHash != null && call.binding?.turnHash == turnHash) ||
+                (anchor?.isStreaming == true && call.id > streamingBaselineCallId)
         }
-    }
-
-    private fun trimTurnTokenStats() {
-        while (turnTokenStats.size > 40) {
-            val firstKey = turnTokenStats.keys.firstOrNull() ?: break
-            turnTokenStats.remove(firstKey)
-        }
-    }
-
-    private fun currentTurnToksPerSec(): Double? {
-        val anchor = lastAnchor ?: return null
-        if (anchor.isStreaming) {
-            val live = activeStreamingStats?.toksPerSec ?: 0.0
-            return live.takeIf { it > 0.1 }
-        }
-        val key = anchor.activeTurnHash ?: return null
-        val saved = turnTokenStats[key]?.toksPerSec ?: 0.0
-        return saved.takeIf { it > 0.1 }
+        aggregateServerToksPerSec(turnCalls)?.let { return it }
+        if (!allowThreadFallback) return null
+        val threadKey = anchor?.activeThreadKey ?: return null
+        val threadCalls = lastState.calls.filter { it.binding?.threadKey == threadKey }
+        return aggregateServerToksPerSec(threadCalls)
     }
 
     private val flingSettleRunnable = Runnable {
@@ -311,7 +227,6 @@ class OverlayController(
                 .filter { it.status != CallStatus.RUNNING }
                 .maxOfOrNull { it.id } ?: 0L
         }
-        updateTurnTokenMetrics(anchor, streamingNow)
         wasStreaming = streamingNow
         lastAnchor = anchor
 
@@ -657,7 +572,7 @@ class OverlayController(
             liveElapsedMs = elapsedMap,
             revealChars = revealProgress,
             cursorVisible = cursorVisible,
-            toksPerSec = currentTurnToksPerSec(),
+            toksPerSec = currentTurnToksPerSec(allowThreadFallback = false),
             onToggleCall = { id ->
                 expandedCallId = if (expandedCallId == id) null else id
                 rebuildLiveCanvasContent()
