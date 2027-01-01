@@ -3,6 +3,7 @@ package com.geminispace.pioverlay.ui
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Gravity
@@ -75,9 +76,14 @@ class TraceDrawerActivity : Activity() {
     private var drawerPinnedToTop = true
     private var drawerLastTopCallId: Long? = null
     private var drawerLastContentHeight = 0
+    private var pendingEnterAnimation = true
+    private var drawerEnterAnimating = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+        }
         builder = OverlayViewBuilder(this)
         selectedScope = parseScope(intent.getStringExtra(EXTRA_SCOPE))
 
@@ -99,7 +105,7 @@ class TraceDrawerActivity : Activity() {
             TraceDrawerBridge.snapshot.collect { snap ->
                 latestSnapshot = snap
                 val scrollingRecently = drawerUserTouching || SystemClock.uptimeMillis() - drawerLastScrollUptimeMs < 350L
-                if (!hasActiveTextSelection(rootFrame) && !scrollingRecently) {
+                if (!hasActiveTextSelection(rootFrame) && !scrollingRecently && !drawerEnterAnimating) {
                     rebuildDrawer()
                 }
             }
@@ -110,6 +116,7 @@ class TraceDrawerActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         selectedScope = parseScope(intent.getStringExtra(EXTRA_SCOPE))
+        pendingEnterAnimation = true
         rebuildDrawer(resetScroll = true)
     }
 
@@ -131,8 +138,12 @@ class TraceDrawerActivity : Activity() {
 
     override fun finish() {
         super.finish()
-        @Suppress("DEPRECATION")
-        overridePendingTransition(0, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
     }
 
     private fun rebuildDrawer(resetScroll: Boolean = false) {
@@ -205,6 +216,36 @@ class TraceDrawerActivity : Activity() {
         drawerUserTouching = false
         rootFrame.removeAllViews()
         rootFrame.addView(drawerView, lp)
+
+        if (pendingEnterAnimation) {
+            pendingEnterAnimation = false
+            if (M3Motion.animatorsEnabled()) {
+                drawerEnterAnimating = true
+                drawerView.alpha = 0f
+                drawerView.scaleX = 0.96f
+                drawerView.scaleY = 0.96f
+                drawerView.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        if (drawerView.viewTreeObserver.isAlive) {
+                            drawerView.viewTreeObserver.removeOnPreDrawListener(this)
+                        }
+                        drawerView.pivotX = drawerView.width.toFloat()
+                        drawerView.pivotY = 0f
+                        drawerView.animate()
+                            .alpha(1f)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(M3Motion.DRAWER_ENTER_MS)
+                            .setInterpolator(M3Motion.EMPHASIZED_DECELERATE)
+                            .withEndAction {
+                                drawerEnterAnimating = false
+                            }
+                            .start()
+                        return true
+                    }
+                })
+            }
+        }
 
         val newScroll = drawerView.findViewWithTag<ScrollView>(OverlayViewBuilder.TAG_DRAWER_SCROLL)
         if (newScroll != null) {

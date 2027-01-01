@@ -114,7 +114,7 @@ class OverlayViewBuilder(private val context: Context) {
             }
         }
 
-    fun dotView(color: Int, sizeDp: Int = 8): View = View(context).apply {
+    fun dotView(color: Int, sizeDp: Int = 8, pulsing: Boolean = false): View = View(context).apply {
         val sz = dp(sizeDp)
         layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -122,6 +122,9 @@ class OverlayViewBuilder(private val context: Context) {
         background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(color)
+        }
+        if (pulsing) {
+            M3Motion.attachBreathingPulse(this)
         }
     }
 
@@ -184,13 +187,14 @@ class OverlayViewBuilder(private val context: Context) {
             setPadding(dp(14), dp(10), dp(16), dp(10))
             setOnClickListener { onToggleExpand() }
 
-            addView(dotView(dotColor, 8))
+            addView(dotView(dotColor, 8, pulsing = runningForDot > 0))
 
             addView(TextView(context).apply {
                 text = label
                 setTextColor(p.text)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                fontFeatureSettings = "tnum"
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 maxWidth = textMaxWidth
@@ -273,6 +277,7 @@ class OverlayViewBuilder(private val context: Context) {
                         setTextColor(p.accent)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                         typeface = Typeface.MONOSPACE
+                        fontFeatureSettings = "tnum"
                         background = roundedBg(p.tonal, p.border, 10)
                         setPadding(dp(7), dp(3), dp(7), dp(3))
                         layoutParams = LinearLayout.LayoutParams(

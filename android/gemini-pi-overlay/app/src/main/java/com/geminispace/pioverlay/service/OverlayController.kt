@@ -19,6 +19,7 @@ import com.geminispace.pioverlay.data.ActivityCallRecord
 import com.geminispace.pioverlay.data.CallStatus
 import com.geminispace.pioverlay.data.SessionClusterer
 import com.geminispace.pioverlay.data.StreamUiState
+import com.geminispace.pioverlay.ui.M3Motion
 import com.geminispace.pioverlay.ui.OverlayViewBuilder
 import com.geminispace.pioverlay.ui.TraceDrawerActivity
 import com.geminispace.pioverlay.ui.TraceDrawerBridge
@@ -85,13 +86,15 @@ class OverlayController(
     private var cursorVisible = true
     private var liveTickScheduled = false
 
-    // Live canvas scroll state: stay pinned to top only while user is at top
+    // Live canvas scroll & transition state: stay pinned to top only while user is at top
     private var liveCanvasUserTouching = false
     private var liveCanvasLastScrollUptimeMs = 0L
     private var liveCanvasSavedScrollY = 0
     private var liveCanvasPinnedToTop = true
     private var liveCanvasLastTopCallId: Long? = null
     private var liveCanvasLastContentHeight = 0
+    private var liveCanvasEntering = false
+    private var liveCanvasExiting = false
 
     private fun aggregateServerToksPerSec(calls: List<ActivityCallRecord>): Double? {
         val valid = calls.filter { it.toksPerSec != null && it.toksPerSec > 0.1 }
@@ -127,7 +130,17 @@ class OverlayController(
 
     private val flingSettleRunnable = Runnable {
         if (!drawerActivityOpen) {
-            rootContainer?.animate()?.alpha(1f)?.setDuration(110L)?.start()
+            val container = rootContainer ?: return@Runnable
+            container.animate().cancel()
+            if (M3Motion.animatorsEnabled()) {
+                container.animate()
+                    .alpha(1f)
+                    .setDuration(M3Motion.PILL_FLING_SHOW_MS)
+                    .setInterpolator(M3Motion.EMPHASIZED_DECELERATE)
+                    .start()
+            } else {
+                container.alpha = 1f
+            }
         }
     }
 
@@ -136,7 +149,7 @@ class OverlayController(
             liveTickScheduled = false
             if (!attached || !showingLiveCanvas || drawerActivityOpen) return
             if (lastAnchor?.isStreaming != true) {
-                detachLiveCanvas()
+                detachLiveCanvas(animate = true)
                 return
             }
 
@@ -292,12 +305,20 @@ class OverlayController(
         // Independent Live Streaming Canvas Window
         updateLiveCanvasWindow(anchor, safeVp, screenWidth)
 
-        // Fast fling fade-out -> settle fade-in
+        // Fast fling fade-out -> settle fade-in (M3 asymmetric curves)
         if (anchor.isFlinging) {
             mainHandler.removeCallbacks(flingSettleRunnable)
             if (container.alpha > 0.1f) {
                 container.animate().cancel()
-                container.alpha = 0f
+                if (M3Motion.animatorsEnabled()) {
+                    container.animate()
+                        .alpha(0f)
+                        .setDuration(M3Motion.PILL_FLING_HIDE_MS)
+                        .setInterpolator(M3Motion.STANDARD_ACCELERATE)
+                        .start()
+                } else {
+                    container.alpha = 0f
+                }
             }
             mainHandler.postDelayed(flingSettleRunnable, 140L)
             return
@@ -449,7 +470,7 @@ class OverlayController(
     private fun updateLiveCanvasWindow(anchor: ViewportAnchor, safeVp: Rect?, screenWidth: Int) {
         val canvasRect = anchor.liveCanvasRect
         if (!anchor.isStreaming || canvasRect == null || drawerActivityOpen) {
-            detachLiveCanvas()
+            detachLiveCanvas(animate = !drawerActivityOpen)
             return
         }
 
@@ -459,16 +480,17 @@ class OverlayController(
             abs(prevCanvas.height() - canvasRect.height()) > dp(24)
         activeCanvasRect = Rect(canvasRect)
 
-        val wasShowing = showingLiveCanvas
+        val wasShowing = showingLiveCanvas && !liveCanvasExiting
         attachLiveCanvas()
         val liveContainer = liveCanvasContainer ?: return
         val liveLp = liveCanvasParams ?: return
 
         if (!wasShowing || sizeChanged) {
-            rebuildLiveCanvasContent()
+            rebuildLiveCanvasContent(force = !wasShowing)
             scheduleLiveTick()
         }
 
+        val targetAlpha: Float
         if (safeVp != null) {
             val visTop = maxOf(canvasRect.top, safeVp.top)
             val visBottom = minOf(canvasRect.bottom, safeVp.bottom)
@@ -487,11 +509,30 @@ class OverlayController(
                 liveContainer.clipBounds = null
             }
             val fraction = visHeight.toFloat() / canvasRect.height().coerceAtLeast(1)
-            liveContainer.alpha = if (anchor.isFlinging) 0f else fraction.coerceIn(0.15f, 1f)
+            targetAlpha = if (anchor.isFlinging) 0f else fraction.coerceIn(0.15f, 1f)
         } else {
             liveContainer.visibility = View.VISIBLE
             liveContainer.clipBounds = null
-            liveContainer.alpha = if (anchor.isFlinging) 0f else 1f
+            targetAlpha = if (anchor.isFlinging) 0f else 1f
+        }
+
+        if (!wasShowing && M3Motion.animatorsEnabled()) {
+            liveCanvasEntering = true
+            liveContainer.animate().cancel()
+            liveContainer.alpha = 0f
+            liveContainer.translationY = -dp(8).toFloat()
+            liveContainer.animate()
+                .alpha(targetAlpha)
+                .translationY(0f)
+                .setDuration(M3Motion.LIVE_CANVAS_ENTER_MS)
+                .setInterpolator(M3Motion.EMPHASIZED_DECELERATE)
+                .withEndAction {
+                    liveCanvasEntering = false
+                }
+                .start()
+        } else if (!liveCanvasEntering && !liveCanvasExiting) {
+            liveContainer.alpha = targetAlpha
+            liveContainer.translationY = 0f
         }
 
         val desiredEndMargin = (screenWidth - canvasRect.right).coerceAtLeast(dp(12))
@@ -500,6 +541,10 @@ class OverlayController(
 
     private fun attachLiveCanvas() {
         if (liveCanvasContainer != null) {
+            if (liveCanvasExiting) {
+                liveCanvasExiting = false
+                liveCanvasContainer?.animate()?.cancel()
+            }
             showingLiveCanvas = true
             return
         }
@@ -522,18 +567,24 @@ class OverlayController(
                 fitInsetsTypes = 0
             }
         }
-        val container = FrameLayout(context)
+        val container = object : FrameLayout(context) {
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                if (liveCanvasExiting) return false
+                return super.dispatchTouchEvent(ev)
+            }
+        }
         try {
             windowManager.addView(container, params)
             liveCanvasContainer = container
             liveCanvasParams = params
+            liveCanvasExiting = false
             showingLiveCanvas = true
         } catch (e: Exception) {
             Log.e("GeminiPiOverlay", "Failed to add live canvas overlay", e)
         }
     }
 
-    private fun detachLiveCanvas() {
+    private fun detachLiveCanvas(animate: Boolean = false) {
         mainHandler.removeCallbacks(liveTickRunnable)
         liveTickScheduled = false
         showingLiveCanvas = false
@@ -544,13 +595,39 @@ class OverlayController(
         liveCanvasPinnedToTop = true
         liveCanvasLastTopCallId = null
         liveCanvasLastContentHeight = 0
+        liveCanvasEntering = false
         val container = liveCanvasContainer ?: return
+        if (animate && M3Motion.animatorsEnabled() && container.visibility == View.VISIBLE && !liveCanvasExiting) {
+            liveCanvasExiting = true
+            container.animate().cancel()
+            container.animate()
+                .alpha(0f)
+                .translationY(-dp(8).toFloat())
+                .setDuration(M3Motion.LIVE_CANVAS_EXIT_MS)
+                .setInterpolator(M3Motion.EMPHASIZED_ACCELERATE)
+                .withEndAction {
+                    if (liveCanvasExiting && liveCanvasContainer === container) {
+                        removeLiveCanvasWindowNow(container)
+                    }
+                }
+                .start()
+            return
+        }
+        container.animate().cancel()
+        removeLiveCanvasWindowNow(container)
+    }
+
+    private fun removeLiveCanvasWindowNow(container: FrameLayout) {
+        liveCanvasExiting = false
+        liveCanvasEntering = false
         try {
             windowManager.removeView(container)
         } catch (_: Exception) {
         }
-        liveCanvasContainer = null
-        liveCanvasParams = null
+        if (liveCanvasContainer === container) {
+            liveCanvasContainer = null
+            liveCanvasParams = null
+        }
     }
 
     private fun rebuildLiveCanvasContent(force: Boolean = false) {
