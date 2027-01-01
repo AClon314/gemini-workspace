@@ -137,7 +137,7 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     res.redirect(303, `${SPACE_WEB_PATH}/`);
   });
 
-  router.options(["/api/calls", "/api/events", "/api/bindings", "/api/kill-all", "/api/mcp/inspect", "/api/devices", "/api/devices/revoke", "/api/prune", "/api/auth/challenge", "/api/auth/verify"], (req, res) => {
+  router.options(["/api/calls", "/api/events", "/api/bindings", "/api/kill-all", "/api/mcp/inspect", "/api/devices", "/api/devices/revoke", "/api/devices/pair-code", "/api/prune", "/api/auth/challenge", "/api/auth/verify", "/api/auth/pair"], (req, res) => {
     if (!checkApiOrigin(req, res)) return;
     res.status(204).end();
   });
@@ -189,6 +189,35 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
       expiresAt: sess.expiresAt,
       keyId: sess.keyId,
       label: sess.label,
+    });
+  });
+
+  router.post("/api/auth/pair", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    const body = (req.body ?? {}) as {
+      code?: unknown;
+      publicKeyPem?: unknown;
+      label?: unknown;
+      signature?: unknown;
+    };
+    const code = String(body.code ?? "").trim();
+    const publicKeyPem = String(body.publicKeyPem ?? "").trim();
+    const label = String(body.label ?? "").trim().slice(0, 64);
+    const signature = String(body.signature ?? "").trim();
+    if (!code || !publicKeyPem || !signature) {
+      res.status(400).json({ error: "Missing code, publicKeyPem, or signature." });
+      return;
+    }
+    const result = deviceAuth.redeemPairingCode(code, publicKeyPem, label, signature);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({
+      ok: true,
+      keyId: result.device.keyId,
+      label: result.device.label,
+      createdAt: result.device.createdAt,
     });
   });
 
@@ -391,6 +420,18 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     res.json({ ok: true, revoked: true, keyId });
   });
 
+  router.post("/api/devices/pair-code", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    if (!checkApiAuth(req, res)) return;
+    const generated = deviceAuth.createPairingCode();
+    res.json({
+      ok: true,
+      code: generated.code,
+      expiresAt: generated.expiresAt,
+      ttlSeconds: generated.ttlSeconds,
+    });
+  });
+
   router.post("/api/prune", (req, res) => {
     if (!checkApiOrigin(req, res)) return;
     if (!checkApiAuth(req, res)) return;
@@ -574,6 +615,13 @@ function renderLoginHtml(): string {
       <button id="copyBtn" type="button">Copy Public Key</button>
       <button id="authBtn" class="primary" type="button">Sign in with Key</button>
     </div>
+    <div style="margin-top:16px;padding-top:14px;border-top:1px solid #2c2f33;">
+      <label style="margin-top:0;">Or Pair with 6-Digit Temporary Code (from an authorized Web Console)</label>
+      <div class="row" style="margin-top:8px;">
+        <input id="pairCode" type="text" inputmode="numeric" maxlength="7" placeholder="123456" style="flex:1;padding:10px 12px;border-radius:10px;border:1px solid #2c2f33;background:#0a0a0a;color:#f5f5f5;font:700 16px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:3px;text-align:center;" />
+        <button id="pairBtn" type="button">Pair &amp; Sign in</button>
+      </div>
+    </div>
   </main>
   <script>
   (() => {
@@ -585,6 +633,8 @@ function renderLoginHtml(): string {
     const pubPemEl = document.getElementById("pubPem");
     const copyBtn = document.getElementById("copyBtn");
     const authBtn = document.getElementById("authBtn");
+    const pairCodeEl = document.getElementById("pairCode");
+    const pairBtn = document.getElementById("pairBtn");
 
     function setStatus(msg, cls) {
       statusEl.textContent = msg;
@@ -698,6 +748,41 @@ function renderLoginHtml(): string {
       setStatus("Public key PEM copied to clipboard.", "ok");
     });
     authBtn.addEventListener("click", authenticate);
+    pairBtn.addEventListener("click", async () => {
+      if (!identity) return;
+      const code = String(pairCodeEl.value || "").replace(/[\\s-]+/g, "").trim();
+      if (!/^\\d{6}$/.test(code)) {
+        setStatus("Enter a valid 6-digit pairing code.", "err");
+        return;
+      }
+      pairBtn.disabled = true;
+      try {
+        setStatus("Signing pairing proof…");
+        const payload = new TextEncoder().encode("gemini-trace-pair-v1\\n" + code + "\\n" + identity.keyId);
+        const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, identity.privateKey, payload);
+        const pRes = await fetch("${SPACE_WEB_PATH}/api/auth/pair", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            code,
+            publicKeyPem: identity.publicKeyPem,
+            label: "Web Browser (" + (navigator.platform || "client").slice(0, 24) + ")",
+            signature: toBase64(sig),
+          }),
+        });
+        const pData = await pRes.json().catch(() => ({}));
+        if (!pRes.ok) {
+          setStatus("Pairing failed: " + (pData.error || ("HTTP " + pRes.status)), "err");
+          return;
+        }
+        setStatus("Paired! Signing in…", "ok");
+        await authenticate();
+      } catch (e) {
+        setStatus("Pair error: " + (e && e.message ? e.message : String(e)), "err");
+      } finally {
+        pairBtn.disabled = false;
+      }
+    });
     if (!window.crypto || !window.crypto.subtle) {
       setStatus("WebCrypto requires HTTPS (or localhost). Open this page over HTTPS.", "err");
       return;
@@ -951,6 +1036,12 @@ function renderDashboardHtml(data: {
         <span id="mgmtMeta" style="color:#64748b;font-weight:400;font-size:12px;">ECDSA Keys · Prune History</span>
       </summary>
       <div class="inspect-body">
+        <div class="lbl">Pair New Device (6-Digit One-Time Code · 3 min)</div>
+        <div class="prune-bar" style="margin-bottom:14px;">
+          <button id="genPairBtn" class="btn" type="button" style="border-color:#0284c7;background:#0369a1;color:#fff;">Generate Pairing Code</button>
+          <span id="pairCodeOut" style="font:700 20px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:4px;color:#a8c7fa;"></span>
+          <span id="pairCodeMeta" class="mgmt-meta"></span>
+        </div>
         <div class="lbl">Authorized ECDSA Devices</div>
         <div id="devicesList"><span class="empty">Loading…</span></div>
         <div class="lbl" style="margin-top:16px;">Prune Activity History</div>
@@ -980,7 +1071,11 @@ function renderDashboardHtml(data: {
     const cfgReloadBtn = document.getElementById("cfgReloadBtn");
     const cfgSaveBtn = document.getElementById("cfgSaveBtn");
     const mgmtBox = document.getElementById("mgmtBox");
+    const genPairBtn = document.getElementById("genPairBtn");
+    const pairCodeOut = document.getElementById("pairCodeOut");
+    const pairCodeMeta = document.getElementById("pairCodeMeta");
     const devicesList = document.getElementById("devicesList");
+    let pairCountdownTimer = null;
     const pruneDays = document.getElementById("pruneDays");
     const pruneBtn = document.getElementById("pruneBtn");
     let armed = false;
@@ -1081,6 +1176,40 @@ function renderDashboardHtml(data: {
 
     mgmtBox.addEventListener("toggle", () => {
       if (mgmtBox.open) loadDevices();
+    });
+
+    genPairBtn.addEventListener("click", async () => {
+      genPairBtn.disabled = true;
+      genPairBtn.textContent = "Generating…";
+      try {
+        const res = await fetch("${SPACE_WEB_PATH}/api/devices/pair-code", { method: "POST" });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || ("HTTP " + res.status));
+        const formatted = String(d.code).slice(0, 3) + " " + String(d.code).slice(3);
+        pairCodeOut.textContent = formatted;
+        const expiresAt = Number(d.expiresAt) || (Date.now() + 180000);
+        clearInterval(pairCountdownTimer);
+        const tick = () => {
+          const left = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+          if (left <= 0) {
+            pairCodeOut.textContent = "";
+            pairCodeMeta.textContent = "Expired — generate a new code";
+            clearInterval(pairCountdownTimer);
+            return;
+          }
+          const m = Math.floor(left / 60);
+          const s = String(left % 60).padStart(2, "0");
+          pairCodeMeta.textContent = "Single-use · expires in " + m + ":" + s;
+        };
+        tick();
+        pairCountdownTimer = setInterval(tick, 1000);
+        showToast("Pairing code " + formatted + " ready (valid 3 min, single-use).", "ok");
+      } catch (e) {
+        showToast("Failed to generate pairing code: " + (e && e.message ? e.message : String(e)), "err");
+      } finally {
+        genPairBtn.disabled = false;
+        genPairBtn.textContent = "Generate Pairing Code";
+      }
     });
 
     pruneBtn.addEventListener("click", async () => {

@@ -169,6 +169,7 @@ data class GeminiTraceConfig(
     val onlyOverGemini: Boolean = true,
     val language: String = "auto",
     val liveRefreshIntervalMs: Long = DEFAULT_LIVE_REFRESH_MS,
+    val allowInsecureHttp: Boolean = false,
 ) {
     val normalizedServerUrl: String
         get() = serverUrl.trim().trimEnd('/').ifEmpty { DEFAULT_SERVER_URL }

@@ -71,13 +71,12 @@ object DeviceKeyAuth {
         return identity
     }
 
-    fun signChallenge(challengeId: String, nonce: String): String {
-        val identity = getOrCreateIdentity()
+    fun signPayload(payload: String): String {
+        getOrCreateIdentity()
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val privateKey = ks.getKey(KEY_ALIAS, null) as? PrivateKey
             ?: throw IllegalStateException("AndroidKeyStore missing private key for $KEY_ALIAS")
 
-        val payload = "gemini-trace-auth-v1\n$challengeId\n$nonce\n${identity.keyId}"
         val signer = Signature.getInstance("SHA256withECDSA")
         signer.initSign(privateKey)
         signer.update(payload.toByteArray(Charsets.UTF_8))
@@ -85,11 +84,44 @@ object DeviceKeyAuth {
         return Base64.encodeToString(derSig, Base64.NO_WRAP)
     }
 
-    fun authenticateSync(baseUrl: String): DeviceSessionToken {
+    fun signChallenge(challengeId: String, nonce: String): String {
+        val identity = getOrCreateIdentity()
+        return signPayload("gemini-trace-auth-v1\n$challengeId\n$nonce\n${identity.keyId}")
+    }
+
+    fun pairWithCodeSync(
+        baseUrl: String,
+        rawCode: String,
+        label: String,
+        allowInsecureHttp: Boolean = false,
+    ): String {
+        SmartHttp.validateUrlPolicy(baseUrl, allowInsecureHttp)
+        val cleanCode = rawCode.replace(Regex("[\\s-]+"), "").trim()
+        if (!Regex("^\\d{6}$").matches(cleanCode)) {
+            throw IllegalArgumentException("请输入 6 位数字配对码")
+        }
+        val identity = getOrCreateIdentity()
+        val sigB64 = signPayload("gemini-trace-pair-v1\n$cleanCode\n${identity.keyId}")
+        val reqBody = JSONObject()
+            .put("code", cleanCode)
+            .put("publicKeyPem", identity.publicKeyPem)
+            .put("label", label.trim().ifEmpty { "Android" })
+            .put("signature", sigB64)
+            .toString()
+        val (code, body) = postJsonSync("$baseUrl/web/api/auth/pair", reqBody, allowInsecureHttp)
+        if (code !in 200..299) {
+            val serverErr = runCatching { JSONObject(body).optString("error", "") }.getOrDefault("")
+            throw HttpStatusException(code, serverErr.ifBlank { "配对失败 (HTTP $code)" })
+        }
+        return identity.keyId
+    }
+
+    fun authenticateSync(baseUrl: String, allowInsecureHttp: Boolean = false): DeviceSessionToken {
+        SmartHttp.validateUrlPolicy(baseUrl, allowInsecureHttp)
         val identity = getOrCreateIdentity()
 
         val challengeReq = JSONObject().put("keyId", identity.keyId).toString()
-        val (challengeCode, challengeBody) = postJsonSync("$baseUrl/web/api/auth/challenge", challengeReq)
+        val (challengeCode, challengeBody) = postJsonSync("$baseUrl/web/api/auth/challenge", challengeReq, allowInsecureHttp)
         if (challengeCode == 403) {
             throw DeviceUnauthorizedException(identity.keyId)
         }
@@ -114,7 +146,7 @@ object DeviceKeyAuth {
             .put("signature", signatureB64)
             .toString()
 
-        val (verifyCode, verifyBody) = postJsonSync("$baseUrl/web/api/auth/verify", verifyReq)
+        val (verifyCode, verifyBody) = postJsonSync("$baseUrl/web/api/auth/verify", verifyReq, allowInsecureHttp)
         if (verifyCode == 401 || verifyCode == 403) {
             throw DeviceUnauthorizedException(
                 identity.keyId,
@@ -140,8 +172,8 @@ object DeviceKeyAuth {
         )
     }
 
-    private fun postJsonSync(url: String, jsonBody: String): Pair<Int, String> {
-        val conn = SmartHttp.openConnection(url).apply {
+    private fun postJsonSync(url: String, jsonBody: String, allowInsecureHttp: Boolean = false): Pair<Int, String> {
+        val conn = SmartHttp.openConnection(url, allowInsecureHttp).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 10_000

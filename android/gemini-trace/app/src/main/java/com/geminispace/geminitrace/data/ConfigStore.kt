@@ -26,6 +26,7 @@ class ConfigStore(context: Context) {
                 GeminiTraceConfig.MIN_LIVE_REFRESH_MS,
                 GeminiTraceConfig.MAX_LIVE_REFRESH_MS,
             ),
+            allowInsecureHttp = source.getBoolean(KEY_ALLOW_INSECURE_HTTP, false),
         )
     }
 
@@ -35,6 +36,7 @@ class ConfigStore(context: Context) {
             putBoolean(KEY_ONLY_OVER_GEMINI, config.onlyOverGemini)
             putString(KEY_LANGUAGE, config.language)
             putLong(KEY_LIVE_REFRESH_MS, config.clampedLiveRefreshIntervalMs)
+            putBoolean(KEY_ALLOW_INSECURE_HTTP, config.allowInsecureHttp)
         }
     }
 
@@ -45,5 +47,6 @@ class ConfigStore(context: Context) {
         private const val KEY_ONLY_OVER_GEMINI = "only_over_gemini"
         private const val KEY_LANGUAGE = "language"
         private const val KEY_LIVE_REFRESH_MS = "live_refresh_interval_ms"
+        private const val KEY_ALLOW_INSECURE_HTTP = "allow_insecure_http"
     }
 }

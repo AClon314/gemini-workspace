@@ -60,7 +60,7 @@ class ActivityStreamClient(
         if (!forceRefresh && existing != null && cachedDeviceBaseUrl == baseUrl && existing.expiresAtMs - now > 60_000L) {
             return existing.token
         }
-        val session = DeviceKeyAuth.authenticateSync(baseUrl)
+        val session = DeviceKeyAuth.authenticateSync(baseUrl, config.allowInsecureHttp)
         cachedDeviceSession = session
         cachedDeviceBaseUrl = baseUrl
         return session.token
@@ -82,12 +82,12 @@ class ActivityStreamClient(
                 try {
                     val token = resolveBearerTokenSync(config)
                     val snapshot = try {
-                        fetchCallsSync(baseUrl, token)
+                        fetchCallsSync(baseUrl, token, allowInsecureHttp = config.allowInsecureHttp)
                     } catch (e: HttpStatusException) {
                         if (e.code == 401) {
                             clearDeviceSession()
                             val freshToken = resolveBearerTokenSync(config, forceRefresh = true)
-                            fetchCallsSync(baseUrl, freshToken)
+                            fetchCallsSync(baseUrl, freshToken, allowInsecureHttp = config.allowInsecureHttp)
                         } else {
                             throw e
                         }
@@ -96,9 +96,18 @@ class ActivityStreamClient(
                     attempt = 0
 
                     val activeToken = cachedDeviceSession?.token ?: token
-                    openSseSync(baseUrl, activeToken, _state.value.latestEventId) { frame ->
-                        handleFrame(frame, baseUrl, activeToken)
+                    openSseSync(baseUrl, activeToken, _state.value.latestEventId, config.allowInsecureHttp) { frame ->
+                        handleFrame(frame, baseUrl, activeToken, config.allowInsecureHttp)
                     }
+                } catch (e: InsecureHttpBlockedException) {
+                    clearDeviceSession()
+                    _state.update {
+                        it.copy(
+                            connectionState = ConnectionState.ERROR,
+                            lastError = e.message ?: "Insecure HTTP blocked",
+                        )
+                    }
+                    return@launch
                 } catch (e: DeviceUnauthorizedException) {
                     clearDeviceSession()
                     _state.update {
@@ -159,14 +168,15 @@ class ActivityStreamClient(
         withContext(Dispatchers.IO) {
             runCatching {
                 val baseUrl = config.normalizedServerUrl
+                SmartHttp.validateUrlPolicy(baseUrl, config.allowInsecureHttp)
                 val token = resolveBearerTokenSync(config, forceRefresh = true)
                 try {
-                    fetchCallsSync(baseUrl, token, limit = 20)
+                    fetchCallsSync(baseUrl, token, limit = 20, allowInsecureHttp = config.allowInsecureHttp)
                 } catch (e: HttpStatusException) {
                     if (e.code == 401) {
                         clearDeviceSession()
                         val freshToken = resolveBearerTokenSync(config, forceRefresh = true)
-                        fetchCallsSync(baseUrl, freshToken, limit = 20)
+                        fetchCallsSync(baseUrl, freshToken, limit = 20, allowInsecureHttp = config.allowInsecureHttp)
                     } else {
                         throw e
                     }
@@ -189,7 +199,7 @@ class ActivityStreamClient(
                     }
                     put("bindings", arr)
                 }.toString()
-                val conn = SmartHttp.openConnection("$baseUrl/web/api/bindings").apply {
+                val conn = SmartHttp.openConnection("$baseUrl/web/api/bindings", config.allowInsecureHttp).apply {
                     requestMethod = "POST"
                     doOutput = true
                     connectTimeout = 8_000
@@ -214,7 +224,7 @@ class ActivityStreamClient(
             val res = runCatching {
                 var token = resolveBearerTokenSync(config)
                 fun doPost(bearer: String): Pair<Int, String> {
-                    val conn = SmartHttp.openConnection("$baseUrl/web/api/kill-all").apply {
+                    val conn = SmartHttp.openConnection("$baseUrl/web/api/kill-all", config.allowInsecureHttp).apply {
                         requestMethod = "POST"
                         doOutput = true
                         connectTimeout = 8_000
@@ -261,8 +271,13 @@ class ActivityStreamClient(
         }
     }
 
-    private fun fetchCallsSync(baseUrl: String, token: String, limit: Int = 60): ActivitySnapshot {
-        val conn = SmartHttp.openConnection("$baseUrl/web/api/calls?limit=$limit").apply {
+    private fun fetchCallsSync(
+        baseUrl: String,
+        token: String,
+        limit: Int = 60,
+        allowInsecureHttp: Boolean = false,
+    ): ActivitySnapshot {
+        val conn = SmartHttp.openConnection("$baseUrl/web/api/calls?limit=$limit", allowInsecureHttp).apply {
             requestMethod = "GET"
             connectTimeout = 10_000
             readTimeout = 30_000
@@ -282,9 +297,10 @@ class ActivityStreamClient(
         baseUrl: String,
         token: String,
         lastEventId: Long,
+        allowInsecureHttp: Boolean = false,
         onFrame: (SseFrame) -> Unit,
     ) {
-        val conn = SmartHttp.openConnection("$baseUrl/web/api/events").apply {
+        val conn = SmartHttp.openConnection("$baseUrl/web/api/events", allowInsecureHttp).apply {
             requestMethod = "GET"
             connectTimeout = 10_000
             readTimeout = 45_000
@@ -318,7 +334,7 @@ class ActivityStreamClient(
         }
     }
 
-    private fun handleFrame(frame: SseFrame, baseUrl: String, token: String) {
+    private fun handleFrame(frame: SseFrame, baseUrl: String, token: String, allowInsecureHttp: Boolean = false) {
         when (frame.event) {
             "ready" -> {
                 val obj = runCatching { JSONObject(frame.data) }.getOrNull() ?: return
@@ -334,7 +350,7 @@ class ActivityStreamClient(
                 }
             }
             "resync" -> {
-                runCatching { fetchCallsSync(baseUrl, token) }.onSuccess { applySnapshot(it) }
+                runCatching { fetchCallsSync(baseUrl, token, allowInsecureHttp = allowInsecureHttp) }.onSuccess { applySnapshot(it) }
             }
             "binding.updated" -> {
                 val obj = runCatching { JSONObject(frame.data) }.getOrNull() ?: return

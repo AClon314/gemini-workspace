@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
+import { createHash, createPublicKey, randomBytes, randomInt, verify } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -30,9 +30,18 @@ interface DeviceSession {
   expiresAt: number;
 }
 
+interface PendingPairingCode {
+  code: string;
+  expiresAt: number;
+  failedAttempts: number;
+}
+
 const CHALLENGE_TTL_MS = 60_000;
 const DEVICE_SESSION_TTL_MS = 24 * 60 * 60 * 1_000;
 const MAX_PENDING_CHALLENGES = 128;
+const PAIRING_CODE_TTL_MS = 3 * 60 * 1_000;
+const MAX_PAIRING_CODES = 8;
+const MAX_PAIRING_FAILURES = 5;
 
 export function defaultAuthorizedDevicesPath(): string {
   return join(homedir(), ".gemini-space", "authorized_devices.json");
@@ -49,6 +58,10 @@ export function buildChallengeSigningPayload(
   keyId: string,
 ): string {
   return `gemini-trace-auth-v1\n${challengeId}\n${nonce}\n${keyId}`;
+}
+
+export function buildPairingSigningPayload(code: string, keyId: string): string {
+  return `gemini-trace-pair-v1\n${code}\n${keyId}`;
 }
 
 export function addAuthorizedDevice(
@@ -99,6 +112,8 @@ export class DeviceAuthManager {
   private cachedDevices = new Map<string, AuthorizedDevice>();
   private readonly challenges = new Map<string, PendingChallenge>();
   private readonly sessions = new Map<string, DeviceSession>();
+  private readonly pairingCodes = new Map<string, PendingPairingCode>();
+  private pairingGlobalFailures = 0;
 
   constructor(filePath: string = defaultAuthorizedDevicesPath()) {
     this.filePath = filePath;
@@ -133,6 +148,9 @@ export class DeviceAuthManager {
     }
     for (const [tok, sess] of this.sessions) {
       if (sess.expiresAt <= now) this.sessions.delete(tok);
+    }
+    for (const [code, entry] of this.pairingCodes) {
+      if (entry.expiresAt <= now) this.pairingCodes.delete(code);
     }
   }
 
@@ -269,5 +287,123 @@ export class DeviceAuthManager {
 
   revokeSessionToken(token: string): void {
     this.sessions.delete(token);
+  }
+
+  createPairingCode(ttlMs: number = PAIRING_CODE_TTL_MS): {
+    code: string;
+    expiresAt: number;
+    ttlSeconds: number;
+  } {
+    const now = Date.now();
+    this.pruneExpired(now);
+    while (this.pairingCodes.size >= MAX_PAIRING_CODES) {
+      const oldest = this.pairingCodes.keys().next().value;
+      if (oldest) this.pairingCodes.delete(oldest);
+      else break;
+    }
+    let code = "";
+    for (let i = 0; i < 16; i += 1) {
+      const candidate = String(randomInt(0, 1_000_000)).padStart(6, "0");
+      if (!this.pairingCodes.has(candidate)) {
+        code = candidate;
+        break;
+      }
+    }
+    if (!code) {
+      code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+    }
+    const clampedTtl = Math.max(30_000, Math.min(10 * 60_000, ttlMs));
+    const expiresAt = now + clampedTtl;
+    this.pairingCodes.set(code, { code, expiresAt, failedAttempts: 0 });
+    this.pairingGlobalFailures = 0;
+    return {
+      code,
+      expiresAt,
+      ttlSeconds: Math.round(clampedTtl / 1000),
+    };
+  }
+
+  redeemPairingCode(
+    rawCode: string,
+    publicKeyPem: string,
+    label: string,
+    signatureBase64: string,
+  ): { ok: true; device: AuthorizedDevice } | { ok: false; status: number; error: string } {
+    const now = Date.now();
+    this.pruneExpired(now);
+    const code = rawCode.replace(/[\s-]+/g, "").trim();
+    if (!/^\d{6}$/.test(code)) {
+      return { ok: false, status: 400, error: "Pairing code must be 6 digits." };
+    }
+
+    const entry = this.pairingCodes.get(code);
+    if (!entry || entry.expiresAt <= now) {
+      if (this.pairingCodes.size > 0) {
+        this.pairingGlobalFailures += 1;
+        if (this.pairingGlobalFailures >= MAX_PAIRING_FAILURES) {
+          // Burn all active pairing codes on repeated wrong guesses to prevent brute force
+          this.pairingCodes.clear();
+          this.pairingGlobalFailures = 0;
+          return {
+            ok: false,
+            status: 429,
+            error: "Too many invalid pairing attempts; active pairing codes were invalidated. Generate a new code.",
+          };
+        }
+      }
+      return { ok: false, status: 401, error: "Invalid or expired pairing code." };
+    }
+
+    const normalizedPem = publicKeyPem.trim();
+    if (!normalizedPem.includes("BEGIN PUBLIC KEY")) {
+      return { ok: false, status: 400, error: "Invalid SPKI publicKeyPem." };
+    }
+
+    let keyId: string;
+    let pubKey: ReturnType<typeof createPublicKey>;
+    try {
+      pubKey = createPublicKey(normalizedPem);
+      keyId = computeKeyIdFromPem(normalizedPem);
+    } catch {
+      return { ok: false, status: 400, error: "Unable to parse ECDSA public key PEM." };
+    }
+
+    let sigBuf: Buffer;
+    try {
+      sigBuf = Buffer.from(signatureBase64.trim(), "base64");
+      if (sigBuf.length === 0) {
+        return { ok: false, status: 400, error: "Missing proof-of-possession signature." };
+      }
+    } catch {
+      return { ok: false, status: 400, error: "Malformed signature encoding." };
+    }
+
+    const payloadBuf = Buffer.from(buildPairingSigningPayload(code, keyId), "utf8");
+    let verified = false;
+    try {
+      verified = verify("sha256", payloadBuf, pubKey, sigBuf);
+      if (!verified && sigBuf.length === 64) {
+        verified = verify("sha256", payloadBuf, { key: pubKey, dsaEncoding: "ieee-p1363" }, sigBuf);
+      }
+    } catch {
+      verified = false;
+    }
+
+    if (!verified) {
+      entry.failedAttempts += 1;
+      if (entry.failedAttempts >= MAX_PAIRING_FAILURES) {
+        this.pairingCodes.delete(code);
+      }
+      return { ok: false, status: 401, error: "Proof-of-possession signature verification failed." };
+    }
+
+    // Single-use: consume immediately
+    this.pairingCodes.delete(code);
+    this.pairingGlobalFailures = 0;
+
+    const device = addAuthorizedDevice(this.filePath, normalizedPem, label);
+    this.cachedMtimeMs = -1;
+    this.refreshDevicesIfNeeded();
+    return { ok: true, device };
   }
 }

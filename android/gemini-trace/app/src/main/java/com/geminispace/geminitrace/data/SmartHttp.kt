@@ -7,9 +7,16 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocketFactory
+
+class InsecureHttpBlockedException(
+    val url: String,
+    val host: String,
+    message: String = "出于安全限制，非本地地址 ($host) 禁止使用明文 http:// 协议。请改用 https://，或在「高级设置 → 危险区域」中显式允许。",
+) : IOException(message)
 
 /**
  * Zero-dependency dual-stack (Happy Eyeballs-style) SSLSocketFactory for Android HttpURLConnection.
@@ -25,7 +32,33 @@ object SmartHttp {
     private val baseSslFactory: SSLSocketFactory = HttpsURLConnection.getDefaultSSLSocketFactory()
     private val smartSslFactory: SSLSocketFactory = DualStackSslSocketFactory(baseSslFactory)
 
-    fun openConnection(url: String): HttpURLConnection {
+    fun isLocalHost(rawHost: String?): Boolean {
+        val host = rawHost?.trim()?.lowercase(Locale.US)?.trim('[', ']') ?: return false
+        if (host.isEmpty()) return false
+        if (host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1") return true
+        if (host == "127.0.0.1" || host.startsWith("127.")) return true
+        return false
+    }
+
+    fun isInsecureRemoteHttp(url: String): Boolean {
+        val parsed = runCatching { URL(url.trim()) }.getOrNull() ?: return false
+        return parsed.protocol.equals("http", ignoreCase = true) && !isLocalHost(parsed.host)
+    }
+
+    fun validateUrlPolicy(url: String, allowInsecureHttp: Boolean) {
+        val parsed = runCatching { URL(url.trim()) }.getOrNull()
+            ?: throw IOException("无效的服务器地址：$url")
+        val scheme = parsed.protocol.lowercase(Locale.US)
+        if (scheme != "http" && scheme != "https") {
+            throw IOException("仅支持 https:// 或本地 http:// 协议（当前：$scheme）")
+        }
+        if (scheme == "http" && !isLocalHost(parsed.host) && !allowInsecureHttp) {
+            throw InsecureHttpBlockedException(url.trim(), parsed.host.orEmpty())
+        }
+    }
+
+    fun openConnection(url: String, allowInsecureHttp: Boolean = false): HttpURLConnection {
+        validateUrlPolicy(url, allowInsecureHttp)
         val conn = URL(url).openConnection() as HttpURLConnection
         if (conn is HttpsURLConnection) {
             conn.sslSocketFactory = smartSslFactory

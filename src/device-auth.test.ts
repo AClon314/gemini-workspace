@@ -7,6 +7,8 @@ import { describe, it } from "node:test";
 import {
   addAuthorizedDevice,
   buildChallengeSigningPayload,
+  buildPairingSigningPayload,
+  computeKeyIdFromPem,
   DeviceAuthManager,
 } from "./device-auth.js";
 
@@ -41,6 +43,62 @@ describe("device-auth (SSH-style ECDSA P-256 public key)", () => {
       // Immediate revocation via file edit (no server restart needed)
       writeFileSync(authFile, JSON.stringify({ version: 1, devices: [] }), "utf8");
       assert.equal(mgr.validateSessionToken(sess.token), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("pairs a new device with a 6-digit single-use pairing code and burns codes on brute force", () => {
+    const dir = mkdtempSync(join(tmpdir(), "gw-devpair-"));
+    try {
+      const authFile = join(dir, "authorized_devices.json");
+      const mgr = new DeviceAuthManager(authFile);
+      const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+      const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+      const keyId = computeKeyIdFromPem(pubPem);
+
+      // Generate pairing code and verify proof-of-possession signature
+      const issued = mgr.createPairingCode();
+      assert.match(issued.code, /^\d{6}$/);
+
+      // Wrong signature must fail without burning valid code on 1st try
+      const badSig = mgr.redeemPairingCode(issued.code, pubPem, "SM-X818U", Buffer.from("invalid").toString("base64"));
+      assert.equal(badSig.ok, false);
+
+      // Valid ECDSA proof-of-possession succeeds
+      const pairPayload = buildPairingSigningPayload(issued.code, keyId);
+      const pairSig = sign("sha256", Buffer.from(pairPayload, "utf8"), privateKey).toString("base64");
+      const paired = mgr.redeemPairingCode(issued.code, pubPem, "SM-X818U", pairSig);
+      assert.equal(paired.ok, true);
+      if (paired.ok) {
+        assert.equal(paired.device.keyId, keyId);
+        assert.equal(paired.device.label, "SM-X818U");
+      }
+
+      // Single-use: reusing the same code fails
+      const reuse = mgr.redeemPairingCode(issued.code, pubPem, "SM-X818U", pairSig);
+      assert.equal(reuse.ok, false);
+
+      // Newly paired device can immediately request a challenge
+      assert.ok(mgr.createChallenge(keyId));
+
+      // Brute force: 5 wrong guesses burn active pairing codes
+      const second = mgr.createPairingCode();
+      const wrongCode = second.code === "000000" ? "111111" : "000000";
+      for (let i = 0; i < 4; i += 1) {
+        const res = mgr.redeemPairingCode(wrongCode, pubPem, "Evil", pairSig);
+        assert.equal(res.ok, false);
+        assert.equal(res.status, 401);
+      }
+      const fifth = mgr.redeemPairingCode(wrongCode, pubPem, "Evil", pairSig);
+      assert.equal(fifth.ok, false);
+      assert.equal(fifth.status, 429);
+
+      // Original second code is now burned
+      const secondPayload = buildPairingSigningPayload(second.code, keyId);
+      const secondSig = sign("sha256", Buffer.from(secondPayload, "utf8"), privateKey).toString("base64");
+      const burned = mgr.redeemPairingCode(second.code, pubPem, "Late", secondSig);
+      assert.equal(burned.ok, false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
