@@ -107,7 +107,11 @@ class GeminiNodeTracker {
     private var rapidScrollCount: Int = 0
     private var lastFullScanMs: Long = 0L
 
-    fun onScrollEvent(root: AccessibilityNodeInfo?, pkg: String): ViewportAnchor {
+    fun onScrollEvent(
+        root: AccessibilityNodeInfo?,
+        pkg: String,
+        hasRunningToolCall: Boolean = false,
+    ): ViewportAnchor {
         val now = SystemClock.uptimeMillis()
         if (now - lastScrollEventMs < 75L) {
             rapidScrollCount += 1
@@ -119,11 +123,11 @@ class GeminiNodeTracker {
 
         val list = cachedChatList
         if (list != null && list.refresh()) {
-            // If cachedStreaming was true, verify the Stop button is still visible so live trace
-            // never lingers after Gemini finishes answering.
-            if (cachedStreaming && root != null && !detectStreaming(root)) {
+            // If cachedStreaming was true, verify the Stop button is still visible (or a tool call is running)
+            // so live trace never lingers after Gemini finishes, nor vanishes when user types in composer.
+            if (cachedStreaming && !hasRunningToolCall && root != null && !detectStreaming(root)) {
                 cachedStreaming = false
-                return refreshFromRoot(root, pkg, isFlinging = isFlinging, forceScan = true)
+                return refreshFromRoot(root, pkg, isFlinging = isFlinging, forceScan = true, hasRunningToolCall = hasRunningToolCall)
             }
             val listRect = Rect().also { list.getBoundsInScreen(it) }
             if (!listRect.isEmpty) {
@@ -168,7 +172,7 @@ class GeminiNodeTracker {
             }
         }
 
-        return refreshFromRoot(root, pkg, isFlinging = isFlinging, forceScan = true)
+        return refreshFromRoot(root, pkg, isFlinging = isFlinging, forceScan = true, hasRunningToolCall = hasRunningToolCall)
     }
 
     fun refreshFromRoot(
@@ -176,6 +180,7 @@ class GeminiNodeTracker {
         pkg: String,
         isFlinging: Boolean = false,
         forceScan: Boolean = false,
+        hasRunningToolCall: Boolean = false,
     ): ViewportAnchor {
         if (root == null) {
             clearCache()
@@ -197,7 +202,7 @@ class GeminiNodeTracker {
 
         val now = SystemClock.uptimeMillis()
         if (!forceScan && now - lastFullScanMs < 140L && cachedChatList != null) {
-            if (cachedStreaming && !detectStreaming(root)) {
+            if (cachedStreaming && !hasRunningToolCall && !detectStreaming(root)) {
                 cachedStreaming = false
             } else {
                 val list = cachedChatList!!
@@ -304,7 +309,7 @@ class GeminiNodeTracker {
 
         val header = findFirstById(root, ID_CHAT_HEADER)
         val footer = findFirstById(root, ID_CHAT_FOOTER)
-        val isStreaming = detectStreaming(root)
+        val isStreaming = detectStreaming(root) || hasRunningToolCall
 
         cachedChatList = chatList ?: chatFragment
         cachedHeader = header
@@ -458,12 +463,12 @@ class GeminiNodeTracker {
 
     /**
      * Computes the available empty whitespace below the active streaming/thinking turn
-     * down to the bottom composer. Returns null if fewer than 360px (~120-130dp) remain.
+     * down to the bottom composer. Returns null if fewer than 200px remain.
      */
     private fun computeLiveCanvasRect(activeTurnRect: Rect, safeVp: Rect): Rect? {
         val top = maxOf(activeTurnRect.bottom + 24, safeVp.top + 16)
         val bottom = safeVp.bottom - 24
-        if (bottom - top < 360) return null
+        if (bottom - top < 200) return null
         val left = activeTurnRect.left.coerceAtLeast(safeVp.left + 24)
         val right = activeTurnRect.right.coerceAtMost(safeVp.right - 24)
         if (right - left < 300) return null

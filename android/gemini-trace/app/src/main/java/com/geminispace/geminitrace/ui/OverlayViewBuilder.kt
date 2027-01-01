@@ -161,9 +161,9 @@ class OverlayViewBuilder(private val context: Context) {
             running > 0 -> "⚡$running"
             turnCallCount > 0 -> "$turnCallCount 条"
             threadCallCount > 0 -> "$threadCallCount 条"
-            hasActiveScope -> "Gemini"
+            hasActiveScope -> "追踪"
             state.calls.isNotEmpty() -> "${state.calls.size} 条"
-            else -> "Gemini"
+            else -> "追踪"
         }
         val showToksInPill = turnToksPerSec != null &&
             turnToksPerSec > 0.1 &&
@@ -244,12 +244,11 @@ class OverlayViewBuilder(private val context: Context) {
         }
 
         val headerTitle = when {
-            turnRunningCount > 0 -> "Gemini Trace · 执行中 ($turnRunningCount)"
-            visibleCalls.isNotEmpty() -> "Gemini Trace · 单次 (${visibleCalls.size})"
-            else -> "Gemini Trace · 思考中"
+            turnRunningCount > 0 -> "执行中 · $turnRunningCount"
+            else -> "追踪 · ${visibleCalls.size}"
         }
 
-        val maxScrollBody = (maxCanvasHeightPx - dp(56)).coerceAtLeast(dp(84))
+        val maxScrollBody = (maxCanvasHeightPx - dp(52)).coerceAtLeast(dp(84))
 
         return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -257,23 +256,24 @@ class OverlayViewBuilder(private val context: Context) {
             elevation = if (p.isDark) dp(2).toFloat() else 0f
             layoutParams = ViewGroup.LayoutParams(canvasWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
 
-            // Whisper-clean Gemini-style header bar
+            // Whisper-clean single-action header bar (entire header opens full drawer)
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(10), dp(10), dp(8))
+                setPadding(dp(14), dp(10), dp(12), dp(8))
+                setOnClickListener { onOpenFullDrawer() }
 
-                addView(dotView(dotColor, 7))
+                addView(dotView(dotColor, 7, pulsing = turnRunningCount > 0))
 
                 addView(TextView(context).apply {
                     text = headerTitle
                     setTextColor(p.text)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    fontFeatureSettings = "tnum"
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                         marginStart = dp(8)
                     }
-                    setOnClickListener { onOpenFullDrawer() }
                 })
 
                 if (toksPerSec != null && toksPerSec > 0.1) {
@@ -293,13 +293,10 @@ class OverlayViewBuilder(private val context: Context) {
                 }
 
                 addView(TextView(context).apply {
-                    text = "Trace"
-                    setTextColor(p.accent)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    background = roundedBg(p.accentSoft, null, 12)
-                    setPadding(dp(9), dp(3), dp(9), dp(3))
-                    setOnClickListener { onOpenFullDrawer() }
+                    text = "›"
+                    setTextColor(p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                    setPadding(dp(4), 0, dp(2), 0)
                 })
             })
 
@@ -308,37 +305,25 @@ class OverlayViewBuilder(private val context: Context) {
                 setPadding(dp(12), 0, dp(12), dp(12))
             }
 
-            if (visibleCalls.isEmpty()) {
-                body.addView(TextView(context).apply {
-                    val cursor = if (cursorVisible) " ▍" else ""
-                    text = "等待工作区工具调用…$cursor"
-                    setTextColor(p.muted)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    typeface = Typeface.MONOSPACE
-                    background = roundedBg(p.codeBg, null, 12)
-                    setPadding(dp(10), dp(10), dp(10), dp(10))
-                })
-            } else {
-                for ((idx, call) in visibleCalls.withIndex()) {
-                    val isTop = idx == 0
-                    val elapsed = if (call.status == CallStatus.RUNNING) {
-                        liveElapsedMs[call.id] ?: call.durationMs
-                    } else {
-                        call.durationMs
-                    }
-                    body.addView(
-                        buildLiveExecutionRow(
-                            call = call,
-                            isLatest = isTop,
-                            expanded = expandedCallId == call.id,
-                            elapsedMs = elapsed,
-                            revealLimit = revealChars[call.id],
-                            cursorVisible = cursorVisible,
-                            p = p,
-                            onClick = { onToggleCall(call.id) },
-                        ),
-                    )
+            for ((idx, call) in visibleCalls.withIndex()) {
+                val isTop = idx == 0
+                val elapsed = if (call.status == CallStatus.RUNNING) {
+                    liveElapsedMs[call.id] ?: call.durationMs
+                } else {
+                    call.durationMs
                 }
+                body.addView(
+                    buildLiveExecutionRow(
+                        call = call,
+                        isLatest = isTop,
+                        expanded = expandedCallId == call.id,
+                        elapsedMs = elapsed,
+                        revealLimit = revealChars[call.id],
+                        cursorVisible = cursorVisible,
+                        p = p,
+                        onClick = { onToggleCall(call.id) },
+                    ),
+                )
             }
 
             addView(object : ScrollView(context) {

@@ -143,11 +143,22 @@ class OverlayController(
         }
     }
 
+    private fun hasCurrentTurnCalls(anchor: ViewportAnchor?): Boolean {
+        if (anchor == null) return false
+        val turnHash = anchor.activeTurnHash
+        return lastState.calls.any { call ->
+            (turnHash != null && call.binding?.turnHash == turnHash) ||
+                (anchor.isStreaming && call.id > streamingBaselineCallId) ||
+                call.status == CallStatus.RUNNING
+        }
+    }
+
     private val liveTickRunnable = object : Runnable {
         override fun run() {
             liveTickScheduled = false
             if (!attached || !showingLiveCanvas || drawerActivityOpen) return
-            if (lastAnchor?.isStreaming != true) {
+            val hasRunning = lastState.calls.any { it.status == CallStatus.RUNNING }
+            if ((lastAnchor?.isStreaming != true && !hasRunning) || !hasCurrentTurnCalls(lastAnchor)) {
                 detachLiveCanvas(animate = true)
                 return
             }
@@ -224,6 +235,10 @@ class OverlayController(
         TraceDrawerBridge.update(lastState, lastAnchor, streamingBaselineCallId)
         if (!attached || drawerActivityOpen) return
         rebuildContent()
+        val anchor = lastAnchor
+        if (anchor != null && !showingDrawerBar) {
+            updateLiveCanvasWindow(anchor, anchor.safeViewportRect, context.resources.displayMetrics.widthPixels)
+        }
         if (showingLiveCanvas) {
             rebuildLiveCanvasContent()
             scheduleLiveTick()
@@ -347,14 +362,14 @@ class OverlayController(
         val desiredTop: Int
         val desiredEndMargin: Int
         val desiredMaxPillWidthPx: Int?
-        var clipToSafeViewport = true
+        // Top-right pill is docked to the top bar area and must never disappear when keyboard/composer grows.
+        val clipToSafeViewport = false
 
         // Strictly pinned in the top-right (TopBar slot or safeViewport top-right), never draggable
         if (topBarSlot != null) {
             desiredTop = topBarSlot.centerY() - (viewHeight / 2)
             desiredEndMargin = (screenWidth - topBarSlot.right).coerceAtLeast(dp(12))
             desiredMaxPillWidthPx = (topBarSlot.width() - dp(4)).coerceAtLeast(dp(72))
-            clipToSafeViewport = false
         } else {
             desiredTop = safeVp.top + dp(8)
             desiredEndMargin = dp(16)
@@ -468,7 +483,9 @@ class OverlayController(
 
     private fun updateLiveCanvasWindow(anchor: ViewportAnchor, safeVp: Rect?, screenWidth: Int) {
         val canvasRect = anchor.liveCanvasRect
-        if (!anchor.isStreaming || canvasRect == null || drawerActivityOpen) {
+        val hasRunningCall = lastState.calls.any { it.status == CallStatus.RUNNING }
+        val isLive = anchor.isStreaming || hasRunningCall
+        if (!isLive || !hasCurrentTurnCalls(anchor) || canvasRect == null || drawerActivityOpen) {
             detachLiveCanvas(animate = !drawerActivityOpen)
             return
         }

@@ -6,6 +6,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.geminispace.geminitrace.data.ActivityStreamClient
 import com.geminispace.geminitrace.data.CallStatus
 import com.geminispace.geminitrace.data.ConfigStore
@@ -52,13 +54,54 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         }
         if (isCandidateGeminiPackage(pkg)) {
             nodeTracker.clearCache()
-            val anchor = nodeTracker.refreshFromRoot(root, pkg ?: GOOGLE_APP_PACKAGE, forceScan = true)
+            val geminiRoot = findGeminiRootWindow(pkg ?: GOOGLE_APP_PACKAGE) ?: root
+            val anchor = nodeTracker.refreshFromRoot(
+                geminiRoot,
+                pkg ?: GOOGLE_APP_PACKAGE,
+                forceScan = true,
+                hasRunningToolCall = hasRunningToolCall(),
+            )
             _lastNodeDebug.value = anchor.debugInfo
             val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen
             overlayController.setVisible(shouldShow)
             if (shouldShow) {
                 overlayController.updateViewportAnchor(anchor)
             }
+        }
+    }
+
+    private fun hasRunningToolCall(): Boolean {
+        return ::streamClient.isInitialized && streamClient.state.value.calls.any { it.status == CallStatus.RUNNING }
+    }
+
+    private fun isImePackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower.contains("inputmethod") ||
+            lower.contains("honeyboard") ||
+            lower.contains("keyboard") ||
+            lower.contains("fcitx") ||
+            lower.contains("trime") ||
+            lower.contains("swiftkey") ||
+            lower.contains("baidu.input") ||
+            lower.contains("sogou") ||
+            lower.contains("iflytek") ||
+            lower.contains("gboard") ||
+            lower.endsWith(".ime")
+    }
+
+    private fun findGeminiRootWindow(preferredPkg: String): AccessibilityNodeInfo? {
+        val active = rootInActiveWindow
+        val activePkg = active?.packageName?.toString()
+        if (active != null && (activePkg == preferredPkg || isCandidateGeminiPackage(activePkg))) {
+            return active
+        }
+        return try {
+            windows?.firstOrNull { win ->
+                win.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                    isCandidateGeminiPackage(win.root?.packageName?.toString())
+            }?.root
+        } catch (_: Exception) {
+            null
         }
     }
     private var lastAnchor: ViewportAnchor? = null
@@ -79,6 +122,20 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
 
         serviceScope.launch {
             streamClient.state.collect { uiState ->
+                val runningNow = uiState.calls.any { it.status == CallStatus.RUNNING }
+                if (runningNow && lastAnchor?.isGeminiChatScreen == true && lastAnchor?.isStreaming != true && !overlayManuallyDisabled) {
+                    val pkg = lastAnchor?.packageName ?: GOOGLE_APP_PACKAGE
+                    val root = findGeminiRootWindow(pkg)
+                    if (root != null) {
+                        val refreshed = nodeTracker.refreshFromRoot(
+                            root,
+                            pkg,
+                            forceScan = true,
+                            hasRunningToolCall = true,
+                        )
+                        onAnchorUpdated(refreshed, configStore.load())
+                    }
+                }
                 maybeBindLiveCalls(uiState)
                 overlayController.render(uiState)
             }
@@ -114,7 +171,15 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || !::configStore.isInitialized) return
         val pkg = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
-        if (pkg == packageName || pkg.contains("inputmethod")) {
+        if (pkg == packageName || isImePackage(pkg)) {
+            return
+        }
+        val sourceWindowType = try {
+            event.source?.window?.type
+        } catch (_: Exception) {
+            null
+        }
+        if (sourceWindowType == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
             return
         }
         if (pkg == "com.android.systemui") {
@@ -143,6 +208,14 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         val isCandidate = isCandidateGeminiPackage(pkg)
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (!isCandidate) {
+                // Ignore transient popups / clipboard / autofill / keyboard overlays while Gemini stays active
+                val activeAppPkg = rootInActiveWindow?.packageName?.toString()
+                if (isCandidateGeminiPackage(activeAppPkg) || (activeAppPkg != null && isImePackage(activeAppPkg) && findGeminiRootWindow(GOOGLE_APP_PACKAGE) != null)) {
+                    return
+                }
+            }
+
             val prevPkg = _foregroundPackage.value
             _foregroundPackage.value = pkg
             if (prevPkg != pkg) {
@@ -163,7 +236,8 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
                 return
             }
 
-            val anchor = nodeTracker.refreshFromRoot(rootInActiveWindow, pkg, forceScan = true)
+            val root = findGeminiRootWindow(pkg) ?: rootInActiveWindow
+            val anchor = nodeTracker.refreshFromRoot(root, pkg, forceScan = true, hasRunningToolCall = hasRunningToolCall())
             _lastNodeDebug.value = anchor.debugInfo
             val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen
             overlayController.setVisible(shouldShow)
@@ -190,11 +264,19 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
                 }
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                val anchor = nodeTracker.onScrollEvent(rootInActiveWindow, pkg)
+                // Typing in multiline composer fires TYPE_VIEW_SCROLLED on EditText; never treat it as chat fling
+                val evtCls = event.className?.toString().orEmpty()
+                val srcCls = event.source?.className?.toString().orEmpty()
+                if (evtCls.contains("EditText", ignoreCase = true) || srcCls.contains("EditText", ignoreCase = true)) {
+                    return
+                }
+                val root = findGeminiRootWindow(pkg) ?: return
+                val anchor = nodeTracker.onScrollEvent(root, pkg, hasRunningToolCall = hasRunningToolCall())
                 onAnchorUpdated(anchor, cfg)
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                val anchor = nodeTracker.refreshFromRoot(rootInActiveWindow, pkg, forceScan = false)
+                val root = findGeminiRootWindow(pkg) ?: return
+                val anchor = nodeTracker.refreshFromRoot(root, pkg, forceScan = false, hasRunningToolCall = hasRunningToolCall())
                 onAnchorUpdated(anchor, cfg)
             }
         }
