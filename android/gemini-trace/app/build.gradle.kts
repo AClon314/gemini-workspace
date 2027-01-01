@@ -24,10 +24,7 @@ fun loadEnvValue(key: String, defaultValue: String): String {
     return defaultValue
 }
 
-val defaultServerUrl = loadEnvValue(
-    "GEMINI_TRACE_SERVER_URL",
-    loadEnvValue("PI_OVERLAY_SERVER_URL", "http://127.0.0.1:7676"),
-)
+val defaultServerUrl = loadEnvValue("GEMINI_TRACE_SERVER_URL", "http://127.0.0.1:7676")
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
 

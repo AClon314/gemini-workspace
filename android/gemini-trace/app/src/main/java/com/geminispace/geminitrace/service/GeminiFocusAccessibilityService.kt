@@ -54,7 +54,7 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
             nodeTracker.clearCache()
             val anchor = nodeTracker.refreshFromRoot(root, pkg ?: GOOGLE_APP_PACKAGE, forceScan = true)
             _lastNodeDebug.value = anchor.debugInfo
-            val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen || cfg.includeGoogleApp
+            val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen
             overlayController.setVisible(shouldShow)
             if (shouldShow) {
                 overlayController.updateViewportAnchor(anchor)
@@ -103,7 +103,7 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
             val anchor = nodeTracker.refreshFromRoot(rootInActiveWindow, pkg ?: GOOGLE_APP_PACKAGE, forceScan = true)
             _lastNodeDebug.value = anchor.debugInfo
             Log.d("GeminiTrace", "reload anchor: isChat=${anchor.isGeminiChatScreen} ${anchor.debugInfo}")
-            val shouldShow = anchor.isGeminiChatScreen || cfg.includeGoogleApp
+            val shouldShow = anchor.isGeminiChatScreen
             overlayController.setVisible(shouldShow)
             if (shouldShow) overlayController.updateViewportAnchor(anchor)
         } else {
@@ -165,7 +165,7 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
 
             val anchor = nodeTracker.refreshFromRoot(rootInActiveWindow, pkg, forceScan = true)
             _lastNodeDebug.value = anchor.debugInfo
-            val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen || cfg.includeGoogleApp
+            val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen
             overlayController.setVisible(shouldShow)
             if (shouldShow) {
                 overlayController.updateViewportAnchor(anchor)
@@ -211,7 +211,7 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         wasStreaming = anchor.isStreaming
         lastAnchor = anchor
         _lastNodeDebug.value = anchor.debugInfo
-        val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen || cfg.includeGoogleApp
+        val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen
         overlayController.setVisible(shouldShow)
         if (shouldShow) {
             overlayController.updateViewportAnchor(anchor)
@@ -316,10 +316,6 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
             return pkg == GEMINI_PACKAGE || pkg == GOOGLE_APP_PACKAGE
         }
 
-        fun isTargetGeminiPackage(pkg: String?, includeGoogleApp: Boolean): Boolean {
-            if (pkg == null) return false
-            if (pkg == GEMINI_PACKAGE) return true
-            return includeGoogleApp && pkg == GOOGLE_APP_PACKAGE
-        }
+        fun isTargetGeminiPackage(pkg: String?): Boolean = pkg == GEMINI_PACKAGE || pkg == GOOGLE_APP_PACKAGE
     }
 }

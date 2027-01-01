@@ -1,9 +1,9 @@
 {
-  "name": "@gemini-space/gemini-pi-mode-userscript",
+  "name": "@gemini-space/gemini-trace-userscript",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Gemini Space Pi Mode userscript (Tampermonkey / Violentmonkey fallback)",
+  "description": "Gemini Space Gemini Trace userscript (Tampermonkey / Violentmonkey fallback)",
   "scripts": {
     "build": "vite build",
     "watch": "vite build --watch",

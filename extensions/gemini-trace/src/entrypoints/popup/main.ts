@@ -48,7 +48,7 @@ async function init(): Promise<void> {
 
 enabledEl.addEventListener("change", () => {
   void saveConfig({ enabled: enabledEl.checked }).then(() => {
-    showStatus(enabledEl.checked ? "Pi Mode enabled." : "Pi Mode disabled (native UI restored).", "ok");
+    showStatus(enabledEl.checked ? "Gemini Trace enabled." : "Gemini Trace disabled (native UI restored).", "ok");
   });
 });
 

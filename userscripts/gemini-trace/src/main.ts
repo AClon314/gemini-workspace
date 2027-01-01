@@ -184,13 +184,13 @@ async function bootstrap(): Promise<void> {
   const controller = await mountPiMode(adapter);
 
   if (typeof GM_registerMenuCommand === "function") {
-    GM_registerMenuCommand("Toggle Pi Mode", () => {
+    GM_registerMenuCommand("Toggle Gemini Trace", () => {
       void controller.toggleEnabled();
     });
-    GM_registerMenuCommand("Open Pi Mode Trace Drawer", () => {
+    GM_registerMenuCommand("Open Gemini Trace Trace Drawer", () => {
       controller.openDrawer();
     });
-    GM_registerMenuCommand("Pi Mode Settings", () => {
+    GM_registerMenuCommand("Gemini Trace Settings", () => {
       controller.openSettings();
     });
   }

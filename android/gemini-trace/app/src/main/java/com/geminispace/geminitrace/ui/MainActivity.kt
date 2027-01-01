@@ -61,7 +61,6 @@ class MainActivity : Activity() {
     private lateinit var nodeProbeView: TextView
     private lateinit var serverUrlAdvInput: EditText
     private lateinit var onlyOverGeminiCheck: CheckBox
-    private lateinit var includeGoogleAppCheck: CheckBox
     private lateinit var statusBanner: TextView
 
     private var selectedLanguage: String = "auto"
@@ -444,12 +443,6 @@ class MainActivity : Activity() {
         }
         advancedContainer.addView(onlyOverGeminiCheck)
 
-        includeGoogleAppCheck = CheckBox(this).apply {
-            text = I18n.t("android.option.include_google_app")
-            isChecked = cfg.includeGoogleApp
-        }
-        advancedContainer.addView(includeGoogleAppCheck)
-
         statusBanner = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setPadding(dp(10), dp(8), dp(10), dp(8))
@@ -633,7 +626,6 @@ class MainActivity : Activity() {
         return GeminiTraceConfig(
             serverUrl = urlText,
             onlyOverGemini = onlyOverGeminiCheck.isChecked,
-            includeGoogleApp = includeGoogleAppCheck.isChecked,
             language = selectedLanguage,
         )
     }

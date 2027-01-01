@@ -12,7 +12,7 @@ const pkg = JSON.parse(
 
 const metadata = [
   "// ==UserScript==",
-  "// @name         Gemini Space Pi Mode",
+  "// @name         Gemini Space Gemini Trace",
   "// @namespace    https://github.com/AClon314/gemini-space",
   `// @version      ${pkg.version}`,
   `// @description  ${pkg.description}`,
@@ -30,16 +30,16 @@ const metadata = [
 
 function metadataFile(): Plugin {
   return {
-    name: "gemini-pi-mode-userscript-metadata",
+    name: "gemini-trace-userscript-metadata",
     generateBundle(_options, bundle) {
-      const userScript = bundle["gemini-pi-mode.user.js"];
+      const userScript = bundle["gemini-trace.user.js"];
       if (userScript?.type === "chunk" && !userScript.code.startsWith(metadata)) {
         userScript.code = `${metadata}\n${userScript.code}`;
       }
 
       this.emitFile({
         type: "asset",
-        fileName: "gemini-pi-mode.meta.js",
+        fileName: "gemini-trace.meta.js",
         source: `${metadata}\n`,
       });
     },
@@ -56,7 +56,7 @@ export default defineConfig({
       entry: "src/main.ts",
       formats: ["iife"],
       name: "__geminiPiMode__",
-      fileName: () => "gemini-pi-mode.user.js",
+      fileName: () => "gemini-trace.user.js",
     },
     cssCodeSplit: false,
     assetsInlineLimit: 100 * 1024 * 1024,

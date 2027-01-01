@@ -167,7 +167,6 @@ data class SseFrame(
 data class GeminiTraceConfig(
     val serverUrl: String = DEFAULT_SERVER_URL,
     val onlyOverGemini: Boolean = true,
-    val includeGoogleApp: Boolean = false,
     val language: String = "auto",
 ) {
     val normalizedServerUrl: String

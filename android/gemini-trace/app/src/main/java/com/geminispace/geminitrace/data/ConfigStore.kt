@@ -18,7 +18,6 @@ class ConfigStore(context: Context) {
             serverUrl = source.getString(KEY_SERVER_URL, GeminiTraceConfig.DEFAULT_SERVER_URL)
                 ?: GeminiTraceConfig.DEFAULT_SERVER_URL,
             onlyOverGemini = source.getBoolean(KEY_ONLY_OVER_GEMINI, true),
-            includeGoogleApp = source.getBoolean(KEY_INCLUDE_GOOGLE_APP, false),
             language = source.getString(KEY_LANGUAGE, "auto") ?: "auto",
         )
     }
@@ -27,7 +26,6 @@ class ConfigStore(context: Context) {
         prefs.edit {
             putString(KEY_SERVER_URL, config.normalizedServerUrl)
             putBoolean(KEY_ONLY_OVER_GEMINI, config.onlyOverGemini)
-            putBoolean(KEY_INCLUDE_GOOGLE_APP, config.includeGoogleApp)
             putString(KEY_LANGUAGE, config.language)
         }
     }
@@ -37,7 +35,6 @@ class ConfigStore(context: Context) {
         private const val LEGACY_PREFS_NAME = "gw_pi_overlay_prefs"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_ONLY_OVER_GEMINI = "only_over_gemini"
-        private const val KEY_INCLUDE_GOOGLE_APP = "include_google_app"
         private const val KEY_LANGUAGE = "language"
     }
 }

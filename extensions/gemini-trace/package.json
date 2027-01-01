@@ -1,5 +1,5 @@
 {
-  "name": "@gemini-space/gemini-pi-mode-ext",
+  "name": "@gemini-space/gemini-trace-ext",
   "version": "0.1.0",
   "private": true,
   "type": "module",
