@@ -24,7 +24,11 @@ import {
   type AgyFunctionDeclaration,
 } from "./agy-tool-schemas.js";
 import type { AgyBridgeConfig } from "./config.js";
-import { buildAgentsSections, type AgentsInstructionsOptions } from "./agents-context.js";
+import {
+  buildAgentsSections,
+  loadOrSeedBaseInstructions,
+  type AgentsInstructionsOptions,
+} from "./agents-context.js";
 import { commandPreview, logEvent, type LoggingConfig } from "./logger.js";
 import { cleanGeminiToolSchema } from "./schema-clean.js";
 
@@ -128,22 +132,30 @@ export function buildServerInstructions(
 ): string {
   const holdSeconds = Math.round(holdMs / 1000);
   const envInfo = detectHostEnvironment(options.hostLabel);
-  const baseLines = [
-    `Host: "${envInfo.hostLabel}" (${envInfo.osName}, ${envInfo.shellName}). Tools execute directly on the user's machine—always prefer them over the cloud sandbox for local files, Git, services, and devices.`,
-    `- Files: pass absolute paths. Use read_file/edit_file/write_file for single files; batch_search/quick_outline/read_slices/apply_edits/run_checks (require absolute cwd) for multi-file ops.`,
-    `- Shell: run_command waits up to ${holdSeconds}s before backgrounding; poll manage_task("status") if needed.`,
-    ...(options.codeModeEnabled ? [`- Code Mode: use execute to run an async JS snippet over tools.* in one round trip.`] : []),
-    `- Reconnect: if this connector disconnects (e.g. after a service restart) and tools disappear on a later turn, ask the user to mention @<connector> (such as @Gemini Space) to re-attach it.`,
-  ];
+  const baseLoaded = loadOrSeedBaseInstructions({
+    baseFile: options.agents?.baseFile,
+    homeDir: options.agents?.homeDir,
+    codeModeEnabled: Boolean(options.codeModeEnabled),
+    autoSeed: options.agents?.autoSeedBaseFile ?? true,
+    vars: {
+      hostLabel: envInfo.hostLabel,
+      osName: envInfo.osName,
+      shellName: envInfo.shellName,
+      holdSeconds,
+    },
+  });
 
-  const parts: string[] = [baseLines.join("\n")];
+  const parts: string[] = [baseLoaded.text];
 
   if (options.skillsSection) {
     parts.push(options.skillsSection);
   }
 
   if (options.agents) {
-    const agentsSections = buildAgentsSections(parts.join("\n\n"), options.agents);
+    const agentsSections = buildAgentsSections(parts.join("\n\n"), {
+      ...options.agents,
+      excludeFiles: [...(options.agents.excludeFiles ?? []), baseLoaded.path],
+    });
     parts.push(...agentsSections);
   }
 

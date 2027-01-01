@@ -927,6 +927,10 @@ function renderDashboardHtml(data: {
           <fieldset class="cfg-sec">
             <legend>MCP Instructions &amp; AGENTS.md</legend>
             <div class="cfg-grid">
+              <div class="cfg-field" style="grid-column:1/-1;">
+                <label for="f_instr_baseFile">Base instructions file (supports {{hostLabel}}, {{osName}}, {{shellName}}, {{holdSeconds}})</label>
+                <input id="f_instr_baseFile" class="cfg-in" type="text" placeholder="~/.gemini-space/AGENTS.md" />
+              </div>
               <div class="cfg-field">
                 <label for="f_instr_maxTokens">maxTokens (Gemini Web ~600 / 2k chars)</label>
                 <input id="f_instr_maxTokens" class="cfg-in" type="number" min="100" max="32000" />
@@ -1324,6 +1328,7 @@ function renderDashboardHtml(data: {
       syncingCfg = true;
       try {
         const instr = cfg.instructions || {};
+        setEl("f_instr_baseFile", instr.baseFile ?? "~/.gemini-space/AGENTS.md");
         setEl("f_instr_maxTokens", instr.maxTokens ?? 600);
         setEl("f_instr_globalMode", instr.globalAgentsMode ?? "inline");
         setEl("f_instr_wsMode", instr.workspaceAgentsMode ?? "link");
@@ -1369,6 +1374,7 @@ function renderDashboardHtml(data: {
       };
 
       base.instructions = Object.assign({}, base.instructions, {
+        baseFile: getEl("f_instr_baseFile").value.trim() || "~/.gemini-space/AGENTS.md",
         maxTokens: num("f_instr_maxTokens", 600),
         globalAgentsMode: getEl("f_instr_globalMode").value,
         workspaceAgentsMode: getEl("f_instr_wsMode").value,

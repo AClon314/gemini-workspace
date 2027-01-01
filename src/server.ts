@@ -127,14 +127,23 @@ export async function createServer(
     };
   };
 
-  let { skillsCount: discoveredSkillsCount, instructions: currentInstructions } = computeInstructions({
+  let currentInstructionsParams = {
     holdMs: config.agy.holdMs,
     skills: config.skills,
     instructions: config.instructions,
     workspace: config.agy.workspace,
     hostLabel: config.hostLabel,
     codeModeEnabled: Boolean(codeMode),
-  });
+  };
+  let { skillsCount: discoveredSkillsCount, instructions: currentInstructions } =
+    computeInstructions(currentInstructionsParams);
+
+  const refreshInstructions = () => {
+    const next = computeInstructions(currentInstructionsParams);
+    discoveredSkillsCount = next.skillsCount;
+    currentInstructions = next.instructions;
+    return currentInstructions;
+  };
   const cachedAllTools = [
     ...(await bridge.listTools(config.hostLabel)),
     ...fastToolDefinitions(),
@@ -168,23 +177,22 @@ export async function createServer(
         mcpInspect: () => ({
           name: "gemini-space",
           version: GEMINI_SPACE_VERSION,
-          instructions: currentInstructions,
+          instructions: refreshInstructions(),
           tools: cachedAllTools,
         }),
         configManager: {
           get: () => readGeminiSpaceConfigRaw(),
           save: (raw: string) => {
             const saved = writeGeminiSpaceConfigRaw(raw);
-            const next = computeInstructions({
+            currentInstructionsParams = {
               holdMs: saved.config.agy.holdMs,
               skills: saved.config.skills,
               instructions: saved.config.instructions,
               workspace: saved.config.agy.workspace,
               hostLabel: saved.config.server.label?.trim() || config.hostLabel,
               codeModeEnabled: saved.config.codeMode.enabled,
-            });
-            discoveredSkillsCount = next.skillsCount;
-            currentInstructions = next.instructions;
+            };
+            refreshInstructions();
             return saved;
           },
         },
@@ -249,7 +257,7 @@ export async function createServer(
         { name: "gemini-space", version: GEMINI_SPACE_VERSION },
         {
           capabilities: { tools: {} },
-          instructions: currentInstructions,
+          instructions: isInit ? refreshInstructions() : currentInstructions,
         },
       );
 
