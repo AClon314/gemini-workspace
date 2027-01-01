@@ -225,7 +225,7 @@ class OverlayViewBuilder(private val context: Context) {
             (activeTurnHash != null && call.binding?.turnHash == activeTurnHash) ||
                 call.id > streamingBaselineCallId ||
                 call.status == CallStatus.RUNNING
-        }.take(6)
+        }.take(20)
 
         val turnRunningCount = visibleCalls.count { it.status == CallStatus.RUNNING }
         val dotColor = when {
@@ -337,6 +337,7 @@ class OverlayViewBuilder(private val context: Context) {
                     super.onMeasure(widthMeasureSpec, constrained)
                 }
             }.apply {
+                tag = TAG_LIVE_CANVAS_SCROLL
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -765,6 +766,7 @@ class OverlayViewBuilder(private val context: Context) {
                     super.onMeasure(widthMeasureSpec, constrained)
                 }
             }.apply {
+                tag = TAG_DRAWER_SCROLL
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -964,5 +966,10 @@ class OverlayViewBuilder(private val context: Context) {
         JSONObject(raw).toString(2)
     } catch (_: Exception) {
         raw
+    }
+
+    companion object {
+        const val TAG_LIVE_CANVAS_SCROLL = "live_canvas_scroll"
+        const val TAG_DRAWER_SCROLL = "drawer_scroll"
     }
 }

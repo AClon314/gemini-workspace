@@ -4,10 +4,14 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.geminispace.pioverlay.data.ActivityCallRecord
 import com.geminispace.pioverlay.data.SessionClusterer
@@ -65,6 +69,13 @@ class TraceDrawerActivity : Activity() {
     private var expandedCallId: Long? = null
     private var latestSnapshot: TraceDrawerSnapshot = TraceDrawerBridge.snapshot.value
 
+    private var drawerUserTouching = false
+    private var drawerLastScrollUptimeMs = 0L
+    private var drawerSavedScrollY = 0
+    private var drawerPinnedToTop = true
+    private var drawerLastTopCallId: Long? = null
+    private var drawerLastContentHeight = 0
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         builder = OverlayViewBuilder(this)
@@ -87,7 +98,8 @@ class TraceDrawerActivity : Activity() {
         uiScope.launch {
             TraceDrawerBridge.snapshot.collect { snap ->
                 latestSnapshot = snap
-                if (!hasActiveTextSelection(rootFrame)) {
+                val scrollingRecently = drawerUserTouching || SystemClock.uptimeMillis() - drawerLastScrollUptimeMs < 350L
+                if (!hasActiveTextSelection(rootFrame) && !scrollingRecently) {
                     rebuildDrawer()
                 }
             }
@@ -98,7 +110,7 @@ class TraceDrawerActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         selectedScope = parseScope(intent.getStringExtra(EXTRA_SCOPE))
-        rebuildDrawer()
+        rebuildDrawer(resetScroll = true)
     }
 
     override fun onResume() {
@@ -123,11 +135,32 @@ class TraceDrawerActivity : Activity() {
         overridePendingTransition(0, 0)
     }
 
-    private fun rebuildDrawer() {
+    private fun rebuildDrawer(resetScroll: Boolean = false) {
         val snap = latestSnapshot
         val state = snap.streamState
         val anchor = snap.anchor
         val cluster = SessionClusterer.cluster(state.calls, pinnedSessionId)
+
+        if (resetScroll) {
+            drawerSavedScrollY = 0
+            drawerPinnedToTop = true
+            drawerLastContentHeight = 0
+            drawerLastTopCallId = null
+        } else {
+            val oldScroll = rootFrame.findViewWithTag<ScrollView>(OverlayViewBuilder.TAG_DRAWER_SCROLL)
+            if (oldScroll != null) {
+                drawerSavedScrollY = oldScroll.scrollY.coerceAtLeast(0)
+                drawerPinnedToTop = drawerSavedScrollY <= dp(6)
+                oldScroll.getChildAt(0)?.height?.takeIf { it > 0 }?.let {
+                    drawerLastContentHeight = it
+                }
+            }
+        }
+
+        val prevTopCallId = drawerLastTopCallId
+        val prevContentHeight = drawerLastContentHeight
+        val currentTopCallId = state.calls.firstOrNull()?.id
+        drawerLastTopCallId = currentTopCallId
 
         val drawerView = builder.buildDrawer(
             state = state,
@@ -144,17 +177,17 @@ class TraceDrawerActivity : Activity() {
             expandedCallId = expandedCallId,
             onSelectScope = { nextScope ->
                 selectedScope = nextScope
-                rebuildDrawer()
+                rebuildDrawer(resetScroll = true)
             },
             onCollapse = { finish() },
             onPinSession = { sid ->
                 showAllSessions = false
                 pinnedSessionId = sid
-                rebuildDrawer()
+                rebuildDrawer(resetScroll = true)
             },
             onShowAll = {
                 showAllSessions = true
-                rebuildDrawer()
+                rebuildDrawer(resetScroll = true)
             },
             onToggleCall = { id ->
                 expandedCallId = if (expandedCallId == id) null else id
@@ -169,9 +202,67 @@ class TraceDrawerActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.CENTER_HORIZONTAL,
         )
+        drawerUserTouching = false
         rootFrame.removeAllViews()
         rootFrame.addView(drawerView, lp)
+
+        val newScroll = drawerView.findViewWithTag<ScrollView>(OverlayViewBuilder.TAG_DRAWER_SCROLL)
+        if (newScroll != null) {
+            var restoringScroll = false
+            newScroll.setOnTouchListener { v, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        drawerUserTouching = true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        drawerUserTouching = false
+                        drawerSavedScrollY = v.scrollY.coerceAtLeast(0)
+                        drawerPinnedToTop = drawerSavedScrollY <= dp(6)
+                        drawerLastScrollUptimeMs = SystemClock.uptimeMillis()
+                    }
+                }
+                false
+            }
+            newScroll.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                if (!restoringScroll && scrollY != oldScrollY) {
+                    drawerSavedScrollY = scrollY.coerceAtLeast(0)
+                    drawerPinnedToTop = drawerSavedScrollY <= dp(6)
+                    drawerLastScrollUptimeMs = SystemClock.uptimeMillis()
+                }
+            }
+            val shouldRestore = !resetScroll && !drawerPinnedToTop && drawerSavedScrollY > 0
+            val newCallPrepended = prevTopCallId != null && currentTopCallId != null && currentTopCallId != prevTopCallId
+            val baseSavedY = drawerSavedScrollY
+            newScroll.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (newScroll.viewTreeObserver.isAlive) {
+                        newScroll.viewTreeObserver.removeOnPreDrawListener(this)
+                    }
+                    val newContentHeight = newScroll.getChildAt(0)?.height ?: 0
+                    if (shouldRestore) {
+                        val delta = if (newCallPrepended && prevContentHeight > 0 && newContentHeight > prevContentHeight) {
+                            newContentHeight - prevContentHeight
+                        } else {
+                            0
+                        }
+                        val maxScroll = (newContentHeight - newScroll.height).coerceAtLeast(0)
+                        val targetY = (baseSavedY + delta).coerceIn(0, maxScroll)
+                        restoringScroll = true
+                        newScroll.scrollTo(0, targetY)
+                        restoringScroll = false
+                        drawerSavedScrollY = targetY
+                        drawerPinnedToTop = targetY <= dp(6)
+                    }
+                    if (newContentHeight > 0) {
+                        drawerLastContentHeight = newContentHeight
+                    }
+                    return true
+                }
+            })
+        }
     }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     private fun computeServerToksPerSec(
         calls: List<ActivityCallRecord>,

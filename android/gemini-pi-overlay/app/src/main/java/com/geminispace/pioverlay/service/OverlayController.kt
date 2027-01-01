@@ -9,9 +9,12 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.ScrollView
 import com.geminispace.pioverlay.data.ActivityCallRecord
 import com.geminispace.pioverlay.data.CallStatus
 import com.geminispace.pioverlay.data.SessionClusterer
@@ -82,6 +85,14 @@ class OverlayController(
     private var cursorVisible = true
     private var liveTickScheduled = false
 
+    // Live canvas scroll state: stay pinned to top only while user is at top
+    private var liveCanvasUserTouching = false
+    private var liveCanvasLastScrollUptimeMs = 0L
+    private var liveCanvasSavedScrollY = 0
+    private var liveCanvasPinnedToTop = true
+    private var liveCanvasLastTopCallId: Long? = null
+    private var liveCanvasLastContentHeight = 0
+
     private fun aggregateServerToksPerSec(calls: List<ActivityCallRecord>): Double? {
         val valid = calls.filter { it.toksPerSec != null && it.toksPerSec > 0.1 }
         if (valid.isEmpty()) return null
@@ -131,7 +142,7 @@ class OverlayController(
 
             cursorVisible = !cursorVisible
             var needsAnotherTick = false
-            for (call in lastState.calls.take(6)) {
+            for (call in lastState.calls.take(20)) {
                 val targetLen = (call.argsJson.length + call.outputPreview.length).coerceAtMost(1_000)
                 val current = revealProgress[call.id] ?: 0
                 if (current < targetLen) {
@@ -191,7 +202,7 @@ class OverlayController(
 
     fun render(state: StreamUiState) {
         val now = SystemClock.uptimeMillis()
-        for (call in state.calls.take(12)) {
+        for (call in state.calls.take(24)) {
             if (!callFirstSeenUptimeMs.containsKey(call.id)) {
                 callFirstSeenUptimeMs[call.id] = now
                 revealProgress[call.id] = 12
@@ -527,6 +538,12 @@ class OverlayController(
         liveTickScheduled = false
         showingLiveCanvas = false
         activeCanvasRect = null
+        liveCanvasUserTouching = false
+        liveCanvasLastScrollUptimeMs = 0L
+        liveCanvasSavedScrollY = 0
+        liveCanvasPinnedToTop = true
+        liveCanvasLastTopCallId = null
+        liveCanvasLastContentHeight = 0
         val container = liveCanvasContainer ?: return
         try {
             windowManager.removeView(container)
@@ -536,20 +553,43 @@ class OverlayController(
         liveCanvasParams = null
     }
 
-    private fun rebuildLiveCanvasContent() {
+    private fun rebuildLiveCanvasContent(force: Boolean = false) {
         val container = liveCanvasContainer ?: return
         val rect = activeCanvasRect ?: return
-        val cluster = SessionClusterer.cluster(lastState.calls, null)
         val now = SystemClock.uptimeMillis()
+        if (!force && (liveCanvasUserTouching || now - liveCanvasLastScrollUptimeMs < 350L)) {
+            return
+        }
+
+        val oldScroll = container.findViewWithTag<ScrollView>(OverlayViewBuilder.TAG_LIVE_CANVAS_SCROLL)
+        if (oldScroll != null) {
+            liveCanvasSavedScrollY = oldScroll.scrollY.coerceAtLeast(0)
+            liveCanvasPinnedToTop = liveCanvasSavedScrollY <= dp(6)
+            oldScroll.getChildAt(0)?.height?.takeIf { it > 0 }?.let {
+                liveCanvasLastContentHeight = it
+            }
+        }
+
+        val prevTopCallId = liveCanvasLastTopCallId
+        val prevContentHeight = liveCanvasLastContentHeight
+        val activeTurnHash = lastAnchor?.activeTurnHash
+        val currentTopCallId = lastState.calls.firstOrNull { call ->
+            (activeTurnHash != null && call.binding?.turnHash == activeTurnHash) ||
+                call.id > streamingBaselineCallId ||
+                call.status == CallStatus.RUNNING
+        }?.id
+        liveCanvasLastTopCallId = currentTopCallId
+
+        val cluster = SessionClusterer.cluster(lastState.calls, null)
         val elapsedMap = HashMap<Long, Long>()
-        for (call in lastState.calls.take(6)) {
+        for (call in lastState.calls.take(20)) {
             val start = callFirstSeenUptimeMs[call.id] ?: now
             elapsedMap[call.id] = (now - start).coerceAtLeast(call.durationMs)
         }
         val liveView = builder.buildLiveCanvas(
             state = lastState,
             cluster = cluster,
-            activeTurnHash = lastAnchor?.activeTurnHash,
+            activeTurnHash = activeTurnHash,
             streamingBaselineCallId = streamingBaselineCallId,
             canvasWidthPx = rect.width(),
             maxCanvasHeightPx = rect.height(),
@@ -560,12 +600,68 @@ class OverlayController(
             toksPerSec = currentTurnToksPerSec(allowThreadFallback = false),
             onToggleCall = { id ->
                 expandedLiveCallId = if (expandedLiveCallId == id) null else id
-                rebuildLiveCanvasContent()
+                rebuildLiveCanvasContent(force = true)
             },
             onOpenFullDrawer = { openTraceDrawer(TraceScope.THIS_TURN) },
         )
+        liveCanvasUserTouching = false
         container.removeAllViews()
         container.addView(liveView)
+
+        val newScroll = liveView.findViewWithTag<ScrollView>(OverlayViewBuilder.TAG_LIVE_CANVAS_SCROLL)
+        if (newScroll != null) {
+            var restoringScroll = false
+            newScroll.setOnTouchListener { v, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        liveCanvasUserTouching = true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        liveCanvasUserTouching = false
+                        liveCanvasSavedScrollY = v.scrollY.coerceAtLeast(0)
+                        liveCanvasPinnedToTop = liveCanvasSavedScrollY <= dp(6)
+                        liveCanvasLastScrollUptimeMs = SystemClock.uptimeMillis()
+                    }
+                }
+                false
+            }
+            newScroll.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                if (!restoringScroll && scrollY != oldScrollY) {
+                    liveCanvasSavedScrollY = scrollY.coerceAtLeast(0)
+                    liveCanvasPinnedToTop = liveCanvasSavedScrollY <= dp(6)
+                    liveCanvasLastScrollUptimeMs = SystemClock.uptimeMillis()
+                }
+            }
+            val shouldRestore = !liveCanvasPinnedToTop && liveCanvasSavedScrollY > 0
+            val newCallPrepended = prevTopCallId != null && currentTopCallId != null && currentTopCallId != prevTopCallId
+            val baseSavedY = liveCanvasSavedScrollY
+            newScroll.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (newScroll.viewTreeObserver.isAlive) {
+                        newScroll.viewTreeObserver.removeOnPreDrawListener(this)
+                    }
+                    val newContentHeight = newScroll.getChildAt(0)?.height ?: 0
+                    if (shouldRestore) {
+                        val delta = if (newCallPrepended && prevContentHeight > 0 && newContentHeight > prevContentHeight) {
+                            newContentHeight - prevContentHeight
+                        } else {
+                            0
+                        }
+                        val maxScroll = (newContentHeight - newScroll.height).coerceAtLeast(0)
+                        val targetY = (baseSavedY + delta).coerceIn(0, maxScroll)
+                        restoringScroll = true
+                        newScroll.scrollTo(0, targetY)
+                        restoringScroll = false
+                        liveCanvasSavedScrollY = targetY
+                        liveCanvasPinnedToTop = targetY <= dp(6)
+                    }
+                    if (newContentHeight > 0) {
+                        liveCanvasLastContentHeight = newContentHeight
+                    }
+                    return true
+                }
+            })
+        }
     }
 
     private fun detachOverlay() {
