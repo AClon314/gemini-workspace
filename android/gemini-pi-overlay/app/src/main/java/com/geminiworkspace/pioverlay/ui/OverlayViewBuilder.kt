@@ -500,6 +500,7 @@ class OverlayViewBuilder(private val context: Context) {
         activeThreadTitle: String?,
         activeTurnHash: String?,
         activePromptPreview: String?,
+        domSubagentCount: Int = 0,
         showAllSessions: Boolean,
         expandedCallId: Long?,
         isManualPosition: Boolean = false,
@@ -595,9 +596,20 @@ class OverlayViewBuilder(private val context: Context) {
             })
 
             // Context subtitle banner when viewing This Turn or This Chat
-            if (scope == TraceScope.THIS_TURN && !activePromptPreview.isNullOrBlank()) {
+            val approxChannels = turnCalls
+                .map { it.mcpSessionId }
+                .filter { it.isNotBlank() && it != "stateless" }
+                .distinct()
+                .size
+            val subagentBadge = when {
+                domSubagentCount > 0 -> " · 子代理: $domSubagentCount"
+                approxChannels > 0 -> " · 本地通道: ≈$approxChannels"
+                else -> ""
+            }
+            if (scope == TraceScope.THIS_TURN && (!activePromptPreview.isNullOrBlank() || subagentBadge.isNotEmpty())) {
                 addView(TextView(context).apply {
-                    text = "Q: $activePromptPreview"
+                    val promptPart = if (!activePromptPreview.isNullOrBlank()) "Q: $activePromptPreview" else "单次执行"
+                    text = "$promptPart$subagentBadge"
                     setTextColor(p.muted)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                     maxLines = 2

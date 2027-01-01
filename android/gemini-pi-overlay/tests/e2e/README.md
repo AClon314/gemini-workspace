@@ -35,7 +35,7 @@ PI_OVERLAY_BEARER_TOKEN="<your-token>" \
 | 变量名 | 说明 | 默认值 |
 | :--- | :--- | :--- |
 | `PI_OVERLAY_ADB_SERIAL` | 真机无线/USB ADB 序列号 | 空（未设置则跳过 `device` 用例） |
-| `PI_OVERLAY_PACKAGE` | Overlay APK 包名 | `com.geminiworkspace.pioverlay` |
+| `PI_OVERLAY_PACKAGE` | Overlay APK 包名 | `com.geminiworkspace.geminitrace` |
 | `PI_OVERLAY_SERVER_URL` | `gemini-workspace` 服务地址 | `http://127.0.0.1:7676` |
 | `PI_OVERLAY_BEARER_TOKEN` | 只读 Bearer Token（切勿提交到 git） | 空 |
 

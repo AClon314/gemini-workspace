@@ -55,8 +55,8 @@ SAMPLE_DUMPSYS_WINDOW = """
     mAttrs={(0,0)(1x1) gr=TOP START CENTER ty=ACCESSIBILITY_OVERLAY fmt=TRANSLUCENT}
     mViewVisibility=0x0 mHaveFrame=true mObscured=false
     Frames: parent=[0,120][1080,2376] frame=[0,120][1,121] last=[0,120][1,121]
-  Window #11 Window{def u0 com.geminiworkspace.pioverlay}:
-    mOwnerUid=10617 showForAllUsers=false package=com.geminiworkspace.pioverlay appop=CREATE_ACCESSIBILITY_OVERLAY
+  Window #11 Window{def u0 com.geminiworkspace.geminitrace}:
+    mOwnerUid=10617 showForAllUsers=false package=com.geminiworkspace.geminitrace appop=CREATE_ACCESSIBILITY_OVERLAY
     mAttrs={(275,165)(wrapxwrap) gr=TOP END CENTER layoutInDisplayCutoutMode=shortEdges ty=ACCESSIBILITY_OVERLAY fmt=TRANSLUCENT}
     mViewVisibility=0x0 mHaveFrame=true mObscured=false
     Frames: parent=[0,0][1080,2376] display=[-100000,-100000][100000,100000] frame=[472,165][805,238] last=[472,165][805,238]

@@ -482,6 +482,7 @@ class OverlayController(
                     activeThreadTitle = lastAnchor?.activeThreadTitle,
                     activeTurnHash = lastAnchor?.activeTurnHash,
                     activePromptPreview = lastAnchor?.activePromptPreview,
+                    domSubagentCount = lastAnchor?.domSubagentCount ?: 0,
                     showAllSessions = showAllSessions,
                     expandedCallId = expandedCallId,
                     isManualPosition = userDragged || drawerDragged,

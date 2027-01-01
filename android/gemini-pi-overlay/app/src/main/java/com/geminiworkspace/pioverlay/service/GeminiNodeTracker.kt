@@ -40,6 +40,7 @@ data class ViewportAnchor(
     val activeThreadTitle: String? = null,
     val activeTurnHash: String? = null,
     val activePromptPreview: String? = null,
+    val domSubagentCount: Int = 0,
     val anchorMode: AnchorMode,
     val isStreaming: Boolean,
     val isFlinging: Boolean,
@@ -70,6 +71,7 @@ class GeminiNodeTracker {
     private var activeThreadKey: String? = null
     private var cachedTurnHash: String? = null
     private var cachedPromptPreview: String? = null
+    private var cachedDomSubagentCount: Int = 0
     private var cachedTopBarSlot: Rect? = null
 
     fun setActiveThreadTitle(title: String?) {
@@ -150,6 +152,7 @@ class GeminiNodeTracker {
                         activeThreadTitle = activeThreadTitle,
                         activeTurnHash = cachedTurnHash,
                         activePromptPreview = cachedPromptPreview,
+                domSubagentCount = cachedDomSubagentCount,
                         anchorMode = effectiveMode,
                         isStreaming = cachedStreaming,
                         isFlinging = isFlinging,
@@ -224,6 +227,7 @@ class GeminiNodeTracker {
                         activeThreadTitle = activeThreadTitle,
                         activeTurnHash = cachedTurnHash,
                         activePromptPreview = cachedPromptPreview,
+                domSubagentCount = cachedDomSubagentCount,
                         anchorMode = effectiveMode,
                         isStreaming = cachedStreaming,
                         isFlinging = isFlinging,
@@ -285,6 +289,7 @@ class GeminiNodeTracker {
                 activeThreadTitle = activeThreadTitle,
                 activeTurnHash = cachedTurnHash,
                 activePromptPreview = cachedPromptPreview,
+                domSubagentCount = cachedDomSubagentCount,
                 anchorMode = AnchorMode.DRAWER_THREAD_BAR,
                 isStreaming = false,
                 isFlinging = isFlinging,
@@ -308,6 +313,10 @@ class GeminiNodeTracker {
 
         val contentTurn = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_CONTENT_MESSAGE), safeVp)
         val agentCard = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_AGENT_PROCESSING), safeVp)
+        val detectedSubagents = extractDomSubagentCount(agentCard)
+        if (detectedSubagents > 0) {
+            cachedDomSubagentCount = maxOf(cachedDomSubagentCount, detectedSubagents)
+        }
         val actionsSection = pickBottomMostVisible(root.findAccessibilityNodeInfosByViewId(ID_ACTIONS_SECTION), safeVp)
         val userMessages = root.findAccessibilityNodeInfosByViewId(ID_USER_MESSAGE_TEXT)
 
@@ -317,7 +326,11 @@ class GeminiNodeTracker {
         val promptText = pickNearestUserPrompt(userMessages, refBottomRect, safeVp)
         if (!promptText.isNullOrBlank()) {
             cachedPromptPreview = promptText.replace('\n', ' ').trim().take(120)
-            cachedTurnHash = "t_${fnv1a64Hex(promptText.trim())}"
+                        val nextHash = "t_${fnv1a64Hex(promptText.trim())}"
+            if (nextHash != cachedTurnHash) {
+                cachedDomSubagentCount = 0
+            }
+            cachedTurnHash = nextHash
             if (activeThreadKey == null) {
                 activeThreadTitle = cachedPromptPreview!!.take(36)
                 activeThreadKey = "th_${fnv1a64Hex(activeThreadTitle!!)}"
@@ -349,6 +362,7 @@ class GeminiNodeTracker {
                         activeThreadTitle = activeThreadTitle,
                         activeTurnHash = cachedTurnHash,
                         activePromptPreview = cachedPromptPreview,
+                domSubagentCount = cachedDomSubagentCount,
                         anchorMode = AnchorMode.STREAMING_CANVAS,
                         isStreaming = true,
                         isFlinging = isFlinging,
@@ -377,6 +391,7 @@ class GeminiNodeTracker {
                     activeThreadTitle = activeThreadTitle,
                     activeTurnHash = cachedTurnHash,
                     activePromptPreview = cachedPromptPreview,
+                domSubagentCount = cachedDomSubagentCount,
                     anchorMode = AnchorMode.AGENT_CARD_HEADER,
                     isStreaming = true,
                     isFlinging = isFlinging,
@@ -409,6 +424,7 @@ class GeminiNodeTracker {
                 activeThreadTitle = activeThreadTitle,
                 activeTurnHash = cachedTurnHash,
                 activePromptPreview = cachedPromptPreview,
+                domSubagentCount = cachedDomSubagentCount,
                 anchorMode = AnchorMode.ACTION_BAR_INLINE,
                 isStreaming = isStreaming,
                 isFlinging = isFlinging,
@@ -437,6 +453,7 @@ class GeminiNodeTracker {
                 activeThreadTitle = activeThreadTitle,
                 activeTurnHash = cachedTurnHash,
                 activePromptPreview = cachedPromptPreview,
+                domSubagentCount = cachedDomSubagentCount,
                 anchorMode = AnchorMode.AGENT_CARD_HEADER,
                 isStreaming = isStreaming,
                 isFlinging = isFlinging,
@@ -465,6 +482,7 @@ class GeminiNodeTracker {
                 activeThreadTitle = activeThreadTitle,
                 activeTurnHash = cachedTurnHash,
                 activePromptPreview = cachedPromptPreview,
+                domSubagentCount = cachedDomSubagentCount,
                 anchorMode = AnchorMode.MESSAGE_TURN_BOTTOM,
                 isStreaming = isStreaming,
                 isFlinging = isFlinging,
@@ -491,6 +509,7 @@ class GeminiNodeTracker {
             activeThreadTitle = activeThreadTitle,
             activeTurnHash = cachedTurnHash,
             activePromptPreview = cachedPromptPreview,
+                domSubagentCount = cachedDomSubagentCount,
             anchorMode = AnchorMode.VIEWPORT_TOP_DOCK,
             isStreaming = isStreaming,
             isFlinging = isFlinging,
@@ -728,5 +747,44 @@ class GeminiNodeTracker {
         const val ID_AGENT_PROCESSING = "${NS}assistant_robin_agent_processing_view"
         const val ID_CONTENT_MESSAGE = "${NS}assistant_robin_content_message_container"
         const val ID_STREAMING_STATUS = "${NS}assistant_robin_response_streaming_status_a11y"
+    }
+
+    private val subagentCountRegex = Regex("(\\d+)\\s*(?:个?子代理|sub[- ]?agents?|agents?)", RegexOption.IGNORE_CASE)
+
+    /**
+     * Attempts real subagent count detection from Gemini's `assistant_robin_agent_processing_view`
+     * accessibility subtree (explicit count text or multiple distinct agent/task rows).
+     * Returns 0 when Gemini only exposes a single generic status line (e.g. "正在深入思考").
+     */
+    private fun extractDomSubagentCount(agentCard: AccessibilityNodeInfo?): Int {
+        if (agentCard == null) return 0
+        val texts = ArrayList<String>()
+        collectTexts(agentCard, texts, maxNodes = 48)
+        for (t in texts) {
+            val match = subagentCountRegex.find(t)
+            if (match != null) {
+                val n = match.groupValues[1].toIntOrNull()
+                if (n != null && n > 0) return n
+            }
+        }
+        val agentLikeRows = texts.filter { t ->
+            val lower = t.lowercase()
+            t.length >= 4 &&
+                t != "正在深入思考" &&
+                t != "Thinking" &&
+                (lower.contains("agent") || t.contains("代理") || t.contains("研究员") || t.contains("任务"))
+        }.distinct()
+        return if (agentLikeRows.size >= 2) agentLikeRows.size else 0
+    }
+
+    private fun collectTexts(node: AccessibilityNodeInfo?, out: MutableList<String>, maxNodes: Int) {
+        if (node == null || out.size >= maxNodes) return
+        node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
+        node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
+        val count = node.childCount
+        for (i in 0 until count) {
+            if (out.size >= maxNodes) break
+            collectTexts(node.getChild(i), out, maxNodes)
+        }
     }
 }

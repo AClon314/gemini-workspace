@@ -33,7 +33,7 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.geminiworkspace.pioverlay"
+        applicationId = "com.geminiworkspace.geminitrace"
         minSdk = 26
         targetSdk = 34
         versionCode = 3
