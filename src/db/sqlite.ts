@@ -20,7 +20,7 @@ export function transaction<T>(
   mode: "deferred" | "immediate" = "deferred",
 ): T {
   if (database.isTransaction) {
-    const savepoint = `devspace_${++savepointCount}`;
+    const savepoint = `gs_${++savepointCount}`;
     database.exec(`savepoint ${savepoint}`);
 
     try {

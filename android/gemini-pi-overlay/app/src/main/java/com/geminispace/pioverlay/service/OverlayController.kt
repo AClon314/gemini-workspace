@@ -32,9 +32,8 @@ import kotlin.math.abs
  * 3. Adaptive Pi Agent modes:
  *    - STREAMING_CANVAS: while Gemini is responding and whitespace remains below the active turn,
  *      renders an inline Gemini-aesthetic Pi live command console with streaming token reveal.
- *    - ACTION_BAR_INLINE: when the turn completes, collapses cleanly into the open slot inside
- *      the 👍 👎 Share Copy ⋯ [Pi] 🔊 action bar.
- *    - AGENT_CARD_HEADER / MESSAGE_TURN_BOTTOM / VIEWPORT_TOP_DOCK: smooth fallbacks.
+ *    - VIEWPORT_TOP_DOCK: history pill stays stably pinned in the top-right toolbar slot.
+ *    - DRAWER_THREAD_BAR: session trace bar inside the left navigation drawer.
  */
 class OverlayController(
     private val context: Context,

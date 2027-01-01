@@ -117,14 +117,8 @@ function requestedScopesAllowed(requested: string[], supported: string[]): boole
   return requested.every((scope) => supported.includes(scope));
 }
 
-// Tokens issued before renames may carry the legacy "devspace" or "gemini-workspace" scope.
-const LEGACY_SCOPE_ALIASES: Readonly<Record<string, string>> = {
-  devspace: "gemini-space",
-  "gemini-workspace": "gemini-space",
-};
-
 export function canonicalScopes(scopes: string[]): string[] {
-  return [...new Set(scopes.map((scope) => LEGACY_SCOPE_ALIASES[scope] ?? scope))];
+  return [...new Set(scopes)];
 }
 
 const TOKEN_CACHE_TTL_MS = 30_000;

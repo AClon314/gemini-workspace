@@ -50,16 +50,7 @@ export interface GeminiSpaceConfigEdit {
 }
 
 export function geminiSpaceConfigDir(env: NodeJS.ProcessEnv = process.env): string {
-  const explicit = env.GEMINI_SPACE_CONFIG_DIR ?? env.GEMINI_WORKSPACE_CONFIG_DIR;
-  if (explicit) {
-    return resolve(expandHomePath(explicit));
-  }
-  const preferred = join(homedir(), ".gemini-space");
-  const legacy = join(homedir(), ".gemini-workspace");
-  if (!existsSync(preferred) && existsSync(legacy)) {
-    return resolve(legacy);
-  }
-  return resolve(preferred);
+  return resolve(expandHomePath(env.GEMINI_SPACE_CONFIG_DIR ?? join(homedir(), ".gemini-space")));
 }
 
 export function geminiSpaceConfigPath(env: NodeJS.ProcessEnv = process.env): string {

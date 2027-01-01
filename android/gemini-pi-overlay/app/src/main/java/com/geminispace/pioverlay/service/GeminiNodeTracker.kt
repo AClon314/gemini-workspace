@@ -14,11 +14,7 @@ enum class AnchorMode {
     STREAMING_CANVAS,
     /** Aligned to the top-right header band of Gemini's "Thinking / Agent processing" card. */
     AGENT_CARD_HEADER,
-    /** Tucked directly inside the empty slot of the 👍 👎 Share Copy ⋯ [Pi] 🔊 action bar. */
-    ACTION_BAR_INLINE,
-    /** Aligned to the bottom-right edge of the latest visible assistant response container. */
-    MESSAGE_TURN_BOTTOM,
-    /** Fallback dock inside the top-right of the safe chat viewport (e.g. zero-state chat). */
+    /** Docked cleanly in the top-right of Gemini's toolbar / safe chat viewport. */
     VIEWPORT_TOP_DOCK,
 }
 
@@ -64,8 +60,6 @@ class GeminiNodeTracker {
     private var cachedHeader: AccessibilityNodeInfo? = null
     private var cachedFooter: AccessibilityNodeInfo? = null
     private var cachedAnchorNode: AccessibilityNodeInfo? = null
-    private var cachedActionsRow: AccessibilityNodeInfo? = null
-    private var cachedTtsBtn: AccessibilityNodeInfo? = null
     private var cachedAnchorMode: AnchorMode = AnchorMode.VIEWPORT_TOP_DOCK
     private var cachedStreaming: Boolean = false
     private var activeThreadTitle: String? = null
@@ -132,11 +126,6 @@ class GeminiNodeTracker {
                     null
                 }
                 if (aRect != null) {
-                    val slot = if (cachedAnchorMode == AnchorMode.ACTION_BAR_INLINE) {
-                        computeActionBarSlot(aRect, cachedActionsRow, cachedTtsBtn, refreshBounds = true)
-                    } else {
-                        null
-                    }
                     val canvas = if (cachedAnchorMode == AnchorMode.STREAMING_CANVAS) {
                         computeLiveCanvasRect(aRect, safeVp)
                     } else {
@@ -153,7 +142,7 @@ class GeminiNodeTracker {
                         parentClassName = list.className?.toString(),
                         safeViewportRect = safeVp,
                         anchorRect = aRect,
-                        actionBarSlotRect = slot,
+                        actionBarSlotRect = null,
                         topBarSlotRect = cachedTopBarSlot,
                         liveCanvasRect = canvas,
                         activeThreadKey = activeThreadKey,
@@ -165,7 +154,7 @@ class GeminiNodeTracker {
                         anchorMode = effectiveMode,
                         isStreaming = cachedStreaming,
                         isFlinging = isFlinging,
-                        debugInfo = formatDebug(pkg, effectiveMode, safeVp, canvas ?: slot ?: aRect, cached = true),
+                        debugInfo = formatDebug(pkg, effectiveMode, safeVp, canvas ?: aRect, cached = true),
                     )
                 }
             }
@@ -211,11 +200,6 @@ class GeminiNodeTracker {
                         val aRect = cachedAnchorNode?.takeIf { it.refresh() }?.let { n ->
                             Rect().also { n.getBoundsInScreen(it) }.takeIf { !it.isEmpty }
                         }
-                        val slot = if (aRect != null && cachedAnchorMode == AnchorMode.ACTION_BAR_INLINE) {
-                            computeActionBarSlot(aRect, cachedActionsRow, cachedTtsBtn, refreshBounds = true)
-                        } else {
-                            null
-                        }
                         val canvas = if (aRect != null && cachedAnchorMode == AnchorMode.STREAMING_CANVAS) {
                             computeLiveCanvasRect(aRect, safeVp)
                         } else {
@@ -232,7 +216,7 @@ class GeminiNodeTracker {
                             parentClassName = list.className?.toString(),
                             safeViewportRect = safeVp,
                             anchorRect = aRect,
-                            actionBarSlotRect = slot,
+                            actionBarSlotRect = null,
                             topBarSlotRect = cachedTopBarSlot,
                             liveCanvasRect = canvas,
                             activeThreadKey = activeThreadKey,
@@ -244,7 +228,7 @@ class GeminiNodeTracker {
                             anchorMode = effectiveMode,
                             isStreaming = cachedStreaming,
                             isFlinging = isFlinging,
-                            debugInfo = formatDebug(pkg, effectiveMode, safeVp, canvas ?: slot ?: aRect, cached = true),
+                            debugInfo = formatDebug(pkg, effectiveMode, safeVp, canvas ?: aRect, cached = true),
                         )
                     }
                 }
@@ -361,8 +345,6 @@ class GeminiNodeTracker {
                 val canvas = computeLiveCanvasRect(aRect, safeVp)
                 if (canvas != null) {
                     cachedAnchorNode = activeTurn
-                    cachedActionsRow = null
-                    cachedTtsBtn = null
                     cachedAnchorMode = AnchorMode.STREAMING_CANVAS
                     return ViewportAnchor(
                         packageName = pkg,
@@ -391,8 +373,6 @@ class GeminiNodeTracker {
             if (agentCard != null) {
                 val aRect = Rect().also { agentCard.getBoundsInScreen(it) }
                 cachedAnchorNode = agentCard
-                cachedActionsRow = null
-                cachedTtsBtn = null
                 cachedAnchorMode = AnchorMode.AGENT_CARD_HEADER
                 return ViewportAnchor(
                     packageName = pkg,
@@ -421,8 +401,6 @@ class GeminiNodeTracker {
         // 2. Idle / completed turn: always keep history pill docked cleanly in the top-right
         // (never follow the 👍 👎 Share Copy action bar at the bottom of answers).
         cachedAnchorNode = null
-        cachedActionsRow = null
-        cachedTtsBtn = null
         cachedAnchorMode = AnchorMode.VIEWPORT_TOP_DOCK
         return ViewportAnchor(
             packageName = pkg,
@@ -452,8 +430,6 @@ class GeminiNodeTracker {
         cachedHeader = null
         cachedFooter = null
         cachedAnchorNode = null
-        cachedActionsRow = null
-        cachedTtsBtn = null
         cachedAnchorMode = AnchorMode.VIEWPORT_TOP_DOCK
         cachedStreaming = false
         cachedResponseTokens = 0.0
@@ -579,34 +555,6 @@ class GeminiNodeTracker {
         return Rect(leftEdge, btnTop, rightEdge, btnBottom)
     }
 
-    private fun computeActionBarSlot(
-        sectionRect: Rect,
-        actionsRow: AccessibilityNodeInfo?,
-        ttsBtn: AccessibilityNodeInfo?,
-        refreshBounds: Boolean,
-    ): Rect {
-        var slotLeft = sectionRect.left + (sectionRect.width() * 0.62f).toInt()
-        var slotRight = sectionRect.right
-
-        if (actionsRow != null && (!refreshBounds || actionsRow.refresh())) {
-            val r = Rect().also { actionsRow.getBoundsInScreen(it) }
-            if (!r.isEmpty && r.right in sectionRect.left..sectionRect.right) {
-                slotLeft = r.right
-            }
-        }
-        if (ttsBtn != null && (!refreshBounds || ttsBtn.refresh())) {
-            val r = Rect().also { ttsBtn.getBoundsInScreen(it) }
-            if (!r.isEmpty && r.left in sectionRect.left..sectionRect.right) {
-                slotRight = r.left
-            }
-        }
-
-        if (slotRight - slotLeft < 80) {
-            slotLeft = (slotRight - 220).coerceAtLeast(sectionRect.left)
-        }
-        return Rect(slotLeft, sectionRect.top, slotRight, sectionRect.bottom)
-    }
-
     private fun computeSafeViewport(
         listRect: Rect,
         header: AccessibilityNodeInfo?,
@@ -725,8 +673,6 @@ class GeminiNodeTracker {
         const val ID_THREAD_ITEM = "${NS}thread_item"
         const val ID_USER_MESSAGE_TEXT = "${NS}assistant_robin_user_message_text"
         const val ID_ACTIONS_SECTION = "${NS}assistant_robin_message_content_actions_section"
-        const val ID_ACTIONS_ROW = "${NS}assistant_robin_message_content_actions"
-        const val ID_ACTION_TTS_BTN = "${NS}assistant_robin_action_menu_tts_button"
         const val ID_AGENT_PROCESSING = "${NS}assistant_robin_agent_processing_view"
         const val ID_CONTENT_MESSAGE = "${NS}assistant_robin_content_message_container"
         const val ID_STREAMING_STATUS = "${NS}assistant_robin_response_streaming_status_a11y"

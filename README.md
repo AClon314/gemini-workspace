@@ -190,8 +190,8 @@ Create `~/Library/LaunchAgents/dev.gemini-space.server.plist`:
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>/Users/YOUR_USERNAME/.devspace/logs/gemini-space.out.log</string>
-  <key>StandardErrorPath</key><string>/Users/YOUR_USERNAME/.devspace/logs/gemini-space.err.log</string>
+  <key>StandardOutPath</key><string>/Users/YOUR_USERNAME/.gemini-space/logs/gemini-space.out.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOUR_USERNAME/.gemini-space/logs/gemini-space.err.log</string>
 </dict>
 </plist>
 ```

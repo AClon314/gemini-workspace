@@ -40,20 +40,6 @@ test("grace reuse keeps the client, scope, and resource checks", async (t) => {
   await testGraceDoesNotRelaxRefreshPolicy(await fixture(t));
 });
 
-test("tokens issued with the legacy devspace scope keep working and refresh to gemini-space", async (t) => {
-  const provider = new SingleUserOAuthProvider(baseConfig, serverUrl, join(await fixture(t), "legacy"));
-  try {
-    const { client, tokens } = await issueInitialTokens(provider, ["devspace"]);
-    assert.deepEqual((await provider.verifyAccessToken(tokens.access_token)).scopes, ["gemini-space"]);
-
-    const refreshed = await provider.exchangeRefreshToken(client, tokens.refresh_token, ["devspace"]);
-    assert.equal(refreshed.scope, "gemini-space");
-    assert.deepEqual((await provider.verifyAccessToken(refreshed.access_token)).scopes, ["gemini-space"]);
-  } finally {
-    provider.close();
-  }
-});
-
 async function fixture(t: TestContext): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "gemini-space-oauth-grace-test-"));
   t.after(async () => {
