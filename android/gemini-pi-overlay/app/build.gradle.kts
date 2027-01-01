@@ -3,6 +3,31 @@ plugins {
     alias(libs.plugins.kotlin.android)
 }
 
+fun loadEnvValue(key: String, defaultValue: String): String {
+    System.getenv(key)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    val candidates = listOf(
+        rootProject.file(".env"),
+        rootProject.file("../../.env"),
+    )
+    for (file in candidates) {
+        if (!file.isFile) continue
+        val line = file.readLines()
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && it.contains("=") }
+            .firstOrNull { it.substringBefore("=").trim() == key }
+        if (line != null) {
+            val raw = line.substringAfter("=").trim().trim('"', '\'')
+            if (raw.isNotEmpty()) return raw
+        }
+    }
+    return defaultValue
+}
+
+val defaultServerUrl = loadEnvValue("PI_OVERLAY_SERVER_URL", "http://127.0.0.1:7676")
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 android {
     namespace = "com.geminiworkspace.pioverlay"
     compileSdk = 34
@@ -11,8 +36,9 @@ android {
         applicationId = "com.geminiworkspace.pioverlay"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
+        buildConfigField("String", "DEFAULT_SERVER_URL", "\"$defaultServerUrl\"")
     }
 
     buildFeatures {

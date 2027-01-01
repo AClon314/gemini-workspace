@@ -10,3 +10,4 @@ HANDOFF.md
 android/**/.gradle/
 android/**/build/
 android/**/local.properties
+android/**/.env

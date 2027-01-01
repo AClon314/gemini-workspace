@@ -1,6 +1,7 @@
 package com.geminiworkspace.pioverlay.service
 
 import android.accessibilityservice.AccessibilityService
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import com.geminiworkspace.pioverlay.data.ActivityStreamClient
 import com.geminiworkspace.pioverlay.data.ConfigStore
@@ -15,9 +16,11 @@ import kotlinx.coroutines.launch
 
 /**
  * Core AccessibilityService for the no-root, no-repack pseudo-overlay architecture:
- * - Tracks Gemini APK foreground state & scrollable container / anchor node bounds.
+ * - Recognizes Gemini Chat inside `com.google.android.googlequicksearchbox` (Robin MainActivity)
+ *   via exact viewId lookup (`assistant_robin_chat_history_list`) so it shows ONLY on Gemini Chat
+ *   and never leaks onto Google Search or Settings sub-screens.
  * - Directly hosts a TYPE_ACCESSIBILITY_OVERLAY window (no SYSTEM_ALERT_WINDOW needed).
- * - Clips to parentRect viewport and fades during fast flings to avoid rubber-band lag.
+ * - Clips to safeViewportRect (between Gemini TopBar and Bottom Composer) and fades during flings.
  */
 class GeminiFocusAccessibilityService : AccessibilityService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -57,8 +60,24 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         overlayManuallyDisabled = false
         val cfg = configStore.load()
         streamClient.start(cfg)
-        val isGemini = isTargetGeminiPackage(_foregroundPackage.value, cfg.includeGoogleApp)
-        overlayController.setVisible(!cfg.onlyOverGemini || isGemini)
+        val pkg = _foregroundPackage.value ?: rootInActiveWindow?.packageName?.toString()
+        if (pkg != null && _foregroundPackage.value == null) {
+            _foregroundPackage.value = pkg
+        }
+        val candidate = isCandidateGeminiPackage(pkg)
+        Log.d("GeminiPiOverlay", "reloadConfigAndReconnect: pkg=$pkg candidate=$candidate onlyOverGemini=${cfg.onlyOverGemini}")
+        if (!cfg.onlyOverGemini) {
+            overlayController.setVisible(true)
+        } else if (candidate) {
+            val anchor = nodeTracker.refreshFromRoot(rootInActiveWindow, pkg ?: GOOGLE_APP_PACKAGE, forceScan = true)
+            _lastNodeDebug.value = anchor.debugInfo
+            Log.d("GeminiPiOverlay", "reload anchor: isChat=${anchor.isGeminiChatScreen} ${anchor.debugInfo}")
+            val shouldShow = anchor.isGeminiChatScreen || cfg.includeGoogleApp
+            overlayController.setVisible(shouldShow)
+            if (shouldShow) overlayController.updateViewportAnchor(anchor)
+        } else {
+            overlayController.setVisible(false)
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -69,39 +88,56 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         }
 
         val cfg = configStore.load()
-        val isTarget = isTargetGeminiPackage(pkg, cfg.includeGoogleApp)
+        val isCandidate = isCandidateGeminiPackage(pkg)
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val prevPkg = _foregroundPackage.value
             _foregroundPackage.value = pkg
             if (prevPkg != pkg) {
                 nodeTracker.clearCache()
-                if (isTarget) {
+                if (isCandidate) {
                     overlayManuallyDisabled = false
+                    overlayController.resetManualDrag()
                 }
             }
-            val shouldShow = !overlayManuallyDisabled && (!cfg.onlyOverGemini || isTarget)
+
+            if (overlayManuallyDisabled) {
+                overlayController.setVisible(false)
+                return
+            }
+
+            if (!isCandidate) {
+                overlayController.setVisible(!cfg.onlyOverGemini)
+                if (!cfg.onlyOverGemini) overlayController.updateViewportAnchor(null)
+                return
+            }
+
+            val anchor = nodeTracker.refreshFromRoot(rootInActiveWindow, pkg, forceScan = true)
+            _lastNodeDebug.value = anchor.debugInfo
+            val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen || cfg.includeGoogleApp
             overlayController.setVisible(shouldShow)
-            if (shouldShow && isTarget) {
-                val anchor = nodeTracker.refreshFromRoot(rootInActiveWindow, pkg, forceScan = true)
-                _lastNodeDebug.value = anchor.debugInfo
+            if (shouldShow) {
                 overlayController.updateViewportAnchor(anchor)
             }
             return
         }
 
-        if (!isTarget || overlayManuallyDisabled) return
+        if (!isCandidate || overlayManuallyDisabled) return
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 val anchor = nodeTracker.onScrollEvent(rootInActiveWindow, pkg)
                 _lastNodeDebug.value = anchor.debugInfo
-                overlayController.updateViewportAnchor(anchor)
+                val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen || cfg.includeGoogleApp
+                overlayController.setVisible(shouldShow)
+                if (shouldShow) overlayController.updateViewportAnchor(anchor)
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                 val anchor = nodeTracker.refreshFromRoot(rootInActiveWindow, pkg, forceScan = false)
                 _lastNodeDebug.value = anchor.debugInfo
-                overlayController.updateViewportAnchor(anchor)
+                val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen || cfg.includeGoogleApp
+                overlayController.setVisible(shouldShow)
+                if (shouldShow) overlayController.updateViewportAnchor(anchor)
             }
         }
     }
@@ -138,6 +174,10 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
 
         fun notifyConfigChanged() {
             instance?.reloadConfigAndReconnect()
+        }
+
+        fun isCandidateGeminiPackage(pkg: String?): Boolean {
+            return pkg == GEMINI_PACKAGE || pkg == GOOGLE_APP_PACKAGE
         }
 
         fun isTargetGeminiPackage(pkg: String?, includeGoogleApp: Boolean): Boolean {

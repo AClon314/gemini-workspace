@@ -112,8 +112,8 @@ class OverlayViewBuilder(private val context: Context) {
     fun buildPill(
         state: StreamUiState,
         cluster: ClusterView,
+        maxWidthPx: Int? = null,
         onToggleExpand: () -> Unit,
-        onClose: () -> Unit,
     ): LinearLayout {
         val p = OverlayPalette.forContext(context)
         val dotColor = when {
@@ -124,43 +124,46 @@ class OverlayViewBuilder(private val context: Context) {
         }
 
         val latest = state.calls.firstOrNull()
+        val compact = maxWidthPx != null && maxWidthPx < dp(120)
         val label = when {
-            state.connectionState == ConnectionState.UNAUTHORIZED -> "Pi · Token needed"
-            state.connectionState == ConnectionState.ERROR -> "Pi · Offline"
-            state.connectionState == ConnectionState.RECONNECTING || state.connectionState == ConnectionState.CONNECTING -> "Pi · Connecting…"
-            cluster.runningCallCount > 0 -> "${cluster.runningCallCount} run · ${latest?.tool ?: "MCP"}"
-            cluster.lanes.size > 1 -> "${cluster.lanes.size} sessions · ${latest?.tool ?: "idle"}"
-            latest != null -> "${latest.tool} · ${SessionClusterer.formatDuration(latest.durationMs)}"
-            else -> "Pi Mode · Live"
+            state.connectionState == ConnectionState.UNAUTHORIZED -> if (compact) "Auth" else "Pi · Token needed"
+            state.connectionState == ConnectionState.ERROR -> if (compact) "Offline" else "Pi · Offline"
+            state.connectionState == ConnectionState.RECONNECTING || state.connectionState == ConnectionState.CONNECTING ->
+                if (compact) "Sync…" else "Pi · Connecting…"
+            cluster.runningCallCount > 0 ->
+                if (compact) "${cluster.runningCallCount}⚡" else "${cluster.runningCallCount} run · ${latest?.tool ?: "MCP"}"
+            cluster.lanes.size > 1 ->
+                if (compact) "${cluster.lanes.size} ses" else "${cluster.lanes.size} sessions · ${latest?.tool ?: "idle"}"
+            latest != null ->
+                if (compact) latest.tool else "${latest.tool} · ${SessionClusterer.formatDuration(latest.durationMs)}"
+            else -> if (compact) "Pi Live" else "Pi Mode · Live"
+        }
+
+        val textMaxWidth = if (maxWidthPx != null) {
+            (maxWidthPx - dp(32)).coerceAtLeast(dp(44))
+        } else {
+            dp(190)
         }
 
         return LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = roundedBg(p.surface, p.border, 24)
-            elevation = dp(6).toFloat()
-            setPadding(dp(12), dp(8), dp(8), dp(8))
+            elevation = dp(4).toFloat()
+            setPadding(dp(10), dp(6), dp(12), dp(6))
+            setOnClickListener { onToggleExpand() }
 
-            addView(dotView(dotColor, 8))
+            addView(dotView(dotColor, 7))
 
             addView(TextView(context).apply {
                 text = label
                 setTextColor(p.text)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (compact) 11.5f else 12.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                maxWidth = dp(200)
-                setPadding(dp(8), 0, dp(8), 0)
-                setOnClickListener { onToggleExpand() }
-            })
-
-            addView(TextView(context).apply {
-                text = "✕"
-                setTextColor(p.muted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setPadding(dp(6), dp(2), dp(6), dp(2))
-                setOnClickListener { onClose() }
+                maxWidth = textMaxWidth
+                setPadding(dp(7), 0, 0, 0)
             })
         }
     }
@@ -170,6 +173,8 @@ class OverlayViewBuilder(private val context: Context) {
         cluster: ClusterView,
         showAllSessions: Boolean,
         expandedCallId: Long?,
+        isManualPosition: Boolean = false,
+        onSnapToAnchor: (() -> Unit)? = null,
         onCollapse: () -> Unit,
         onPinSession: (String?) -> Unit,
         onShowAll: () -> Unit,
@@ -202,6 +207,16 @@ class OverlayViewBuilder(private val context: Context) {
                 })
 
                 addView(statusPill(state.connectionState, p))
+
+                if (isManualPosition && onSnapToAnchor != null) {
+                    addView(TextView(context).apply {
+                        text = "⌖"
+                        setTextColor(p.accent)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                        setPadding(dp(10), dp(2), dp(4), dp(2))
+                        setOnClickListener { onSnapToAnchor() }
+                    })
+                }
 
                 addView(TextView(context).apply {
                     text = "▾"
@@ -285,14 +300,16 @@ class OverlayViewBuilder(private val context: Context) {
                 }
             }
 
-            addView(ScrollView(context).apply {
+            addView(object : ScrollView(context) {
+                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                    val constrained = MeasureSpec.makeMeasureSpec(maxBodyHeight, MeasureSpec.AT_MOST)
+                    super.onMeasure(widthMeasureSpec, constrained)
+                }
+            }.apply {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    // Constrain height so the pseudo-overlay never covers the whole Gemini screen
-                    height = minOf(maxBodyHeight, ViewGroup.LayoutParams.WRAP_CONTENT)
-                }
+                )
                 addView(listContainer)
             })
         }

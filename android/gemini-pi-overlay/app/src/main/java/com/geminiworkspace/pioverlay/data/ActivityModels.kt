@@ -1,5 +1,6 @@
 package com.geminiworkspace.pioverlay.data
 
+import com.geminiworkspace.pioverlay.BuildConfig
 import org.json.JSONObject
 
 enum class CallStatus {
@@ -93,6 +94,6 @@ data class PiOverlayConfig(
         get() = serverUrl.trim().trimEnd('/').ifEmpty { DEFAULT_SERVER_URL }
 
     companion object {
-        const val DEFAULT_SERVER_URL = "http://127.0.0.1:7676"
+        val DEFAULT_SERVER_URL: String = BuildConfig.DEFAULT_SERVER_URL
     }
 }
