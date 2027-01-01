@@ -28,6 +28,14 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.TextSelectActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/Theme.PiOverlay.SelectDialog" />
+
         <!-- Required so Shizuku Manager discovers this app and grants Shizuku binder access -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

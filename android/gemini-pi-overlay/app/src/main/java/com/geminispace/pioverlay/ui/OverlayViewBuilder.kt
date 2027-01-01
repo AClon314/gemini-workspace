@@ -9,7 +9,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
-import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -910,34 +909,26 @@ class OverlayViewBuilder(private val context: Context) {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(10), 0, dp(10), dp(10))
 
-                    addView(codeSection("ARGUMENTS", prettyJson(call.argsJson), p))
+                    addView(codeSection("ARGUMENTS", prettyJson(call.argsJson), call.tool, p))
                     val out = call.outputPreview.ifBlank {
                         if (call.status == CallStatus.RUNNING) "(running…)" else "(empty)"
                     }
-                    addView(codeSection("OUTPUT PREVIEW", out.take(1_200), p))
+                    addView(codeSection("OUTPUT PREVIEW", out, call.tool, p))
                 })
             }
         }
     }
 
-    private fun themedTextContext(): Context {
-        val isNight = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        val themeRes = if (isNight) {
-            android.R.style.Theme_DeviceDefault
-        } else {
-            android.R.style.Theme_DeviceDefault_Light
-        }
-        return ContextThemeWrapper(context, themeRes)
-    }
-
-    private fun codeSection(title: String, body: String, p: OverlayPalette): LinearLayout =
+    private fun codeSection(title: String, body: String, toolName: String, p: OverlayPalette): LinearLayout =
         LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(6) }
+
+            val sheetTitle = "$toolName · $title"
+            val previewBody = if (body.length > 1_200) "${body.take(1_200)}\n…" else body
 
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -952,6 +943,22 @@ class OverlayViewBuilder(private val context: Context) {
                 })
 
                 addView(TextView(context).apply {
+                    text = "选字"
+                    setTextColor(p.accent)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    background = roundedBg(p.accentSoft, null, 8)
+                    setPadding(dp(7), dp(2), dp(7), dp(2))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginEnd = dp(6) }
+                    setOnClickListener {
+                        TextSelectActivity.launch(context, sheetTitle, body)
+                    }
+                })
+
+                addView(TextView(context).apply {
                     text = "复制"
                     setTextColor(p.accent)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
@@ -960,7 +967,7 @@ class OverlayViewBuilder(private val context: Context) {
                     setPadding(dp(7), dp(2), dp(7), dp(2))
                     setOnClickListener { view ->
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText(title, body))
+                        cm?.setPrimaryClip(ClipData.newPlainText(sheetTitle, body))
                         val tv = view as TextView
                         tv.text = "已复制"
                         tv.postDelayed({ tv.text = "复制" }, 1_200L)
@@ -968,20 +975,21 @@ class OverlayViewBuilder(private val context: Context) {
                 })
             })
 
-            addView(TextView(themedTextContext()).apply {
-                text = body
+            addView(TextView(context).apply {
+                text = previewBody
                 setTextColor(p.text)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 typeface = Typeface.MONOSPACE
-                setTextIsSelectable(true)
-                isFocusable = true
-                isFocusableInTouchMode = true
                 background = roundedBg(p.codeBg, null, 8)
                 setPadding(dp(8), dp(6), dp(8), dp(6))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { topMargin = dp(3) }
+                setOnLongClickListener {
+                    TextSelectActivity.launch(context, sheetTitle, body)
+                    true
+                }
             })
         }
 
