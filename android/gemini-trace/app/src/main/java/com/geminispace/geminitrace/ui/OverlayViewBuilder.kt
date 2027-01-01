@@ -181,30 +181,40 @@ class OverlayViewBuilder(private val context: Context) {
             dp(190)
         }
 
-        // Material Design 3 minimum touch target: 48dp height x >=64dp width
-        return LinearLayout(context).apply {
+        // Material Design 3 48dp touch target wrapper around a compact 32dp visual pill
+        // so it aligns cleanly with Gemini's native top-bar icons without sacrificing tap ergonomics.
+        val visualPill = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            minimumHeight = dp(48)
-            minimumWidth = dp(68)
-            background = roundedBg(p.surface, p.border, 24)
-            elevation = if (p.isDark) dp(4).toFloat() else 0f
-            setPadding(dp(14), dp(10), dp(16), dp(10))
-            setOnClickListener { onToggleExpand() }
+            minimumHeight = dp(32)
+            minimumWidth = dp(58)
+            background = roundedBg(p.surface, p.border, 16)
+            elevation = if (p.isDark) dp(3).toFloat() else 0f
+            setPadding(dp(11), dp(5), dp(12), dp(5))
 
-            addView(dotView(dotColor, 8, pulsing = runningForDot > 0))
+            addView(dotView(dotColor, 7, pulsing = runningForDot > 0))
 
             addView(TextView(context).apply {
                 text = label
                 setTextColor(p.text)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 fontFeatureSettings = "tnum"
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 maxWidth = textMaxWidth
-                setPadding(dp(8), 0, 0, 0)
+                setPadding(dp(7), 0, 0, 0)
             })
+        }
+
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            minimumWidth = dp(64)
+            setPadding(0, dp(4), 0, dp(4))
+            setOnClickListener { onToggleExpand() }
+            addView(visualPill)
         }
     }
 
@@ -358,15 +368,19 @@ class OverlayViewBuilder(private val context: Context) {
             CallStatus.OK -> Pair("✓", p.ok)
             CallStatus.ERROR -> Pair("✕", p.err)
         }
-        val cmdLine = formatPiCommandLine(call)
+        val argSummary = formatPiCommandLine(call)
         val fullStreamText = buildString {
-            append(cmdLine)
+            if (argSummary.isNotBlank()) {
+                append(argSummary)
+            }
             if (!isRunning && call.outputPreview.isNotBlank() && (isLatest || expanded)) {
-                append("\n")
+                if (isNotEmpty()) append("\n")
                 append(call.outputPreview.trim().take(if (expanded) 900 else 220))
             }
         }
-        val shownText = if (revealLimit != null && revealLimit < fullStreamText.length) {
+        val shownText = if (fullStreamText.isBlank()) {
+            ""
+        } else if (revealLimit != null && revealLimit < fullStreamText.length) {
             fullStreamText.take(revealLimit) + if (cursorVisible) "▍" else ""
         } else if (isRunning) {
             fullStreamText + if (cursorVisible) " ▍" else ""
@@ -404,8 +418,11 @@ class OverlayViewBuilder(private val context: Context) {
                     setTextColor(p.text)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                         marginStart = dp(6)
+                        marginEnd = dp(6)
                     }
                 })
 
@@ -415,10 +432,11 @@ class OverlayViewBuilder(private val context: Context) {
                     setTextColor(if (isRunning) p.accent else p.muted)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                     typeface = Typeface.MONOSPACE
+                    fontFeatureSettings = "tnum"
                 })
             })
 
-            // Streaming command & output block
+            // Streaming args & output block (only rendered when non-empty and non-redundant)
             if (shownText.isNotBlank()) {
                 addView(TextView(context).apply {
                     text = shownText
@@ -446,12 +464,12 @@ class OverlayViewBuilder(private val context: Context) {
             if (cmd != null) return "$ $cmd"
             val path = obj.optString("Path").takeIf { it.isNotBlank() }
                 ?: obj.optString("path").takeIf { it.isNotBlank() }
-            if (path != null) return "${call.tool} ${path.substringAfterLast('/')}"
+            if (path != null) return path.substringAfterLast('/')
             val summary = obj.optString("toolSummary").takeIf { it.isNotBlank() }
             if (summary != null) return summary
-            SessionClusterer.extractArgHint(call.argsJson).ifBlank { call.tool }
+            SessionClusterer.extractArgHint(call.argsJson).takeIf { it.isNotBlank() && it != call.tool } ?: ""
         } catch (_: Exception) {
-            SessionClusterer.extractArgHint(call.argsJson).ifBlank { call.tool }
+            SessionClusterer.extractArgHint(call.argsJson).takeIf { it.isNotBlank() && it != call.tool } ?: ""
         }
     }
 
@@ -544,33 +562,49 @@ class OverlayViewBuilder(private val context: Context) {
             elevation = if (p.isDark) dp(10).toFloat() else 0f
             layoutParams = ViewGroup.LayoutParams(drawerWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
 
-            // Header
+            // Header: connection dot merged into title, compact settings & close buttons
+            val connDotColor = when (state.connectionState) {
+                ConnectionState.CONNECTED -> if (cluster.runningCallCount > 0) p.accent else p.ok
+                ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> p.warn
+                ConnectionState.UNAUTHORIZED, ConnectionState.ERROR -> p.err
+                ConnectionState.IDLE -> p.muted
+            }
+            val connWarnSuffix = when (state.connectionState) {
+                ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> " · 连接中"
+                ConnectionState.UNAUTHORIZED -> " · 需鉴权"
+                ConnectionState.ERROR -> " · 离线"
+                else -> ""
+            }
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(52)
+                minimumHeight = dp(48)
                 setPadding(dp(14), dp(6), dp(8), dp(6))
 
-                addView(TextView(context).apply {
-                    text = "Gemini Trace"
-                    setTextColor(p.text)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                })
+                addView(dotView(connDotColor, 8, pulsing = cluster.runningCallCount > 0))
 
-                addView(statusPill(state.connectionState, p))
+                addView(TextView(context).apply {
+                    text = "Gemini Trace$connWarnSuffix"
+                    setTextColor(p.text)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = dp(8)
+                    }
+                })
 
                 addView(TextView(context).apply {
                     text = "⚙"
                     contentDescription = "设置"
                     gravity = Gravity.CENTER
-                    minimumWidth = dp(44)
-                    minimumHeight = dp(44)
+                    minimumWidth = dp(40)
+                    minimumHeight = dp(40)
                     setTextColor(p.text)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-                    background = roundedBg(p.tonal, if (p.isDark) null else p.border, 22)
-                    layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(6) }
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                    background = roundedBg(p.tonal, if (p.isDark) null else p.border, 20)
+                    layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(6) }
                     setOnClickListener { onOpenSettings() }
                 })
 
@@ -578,17 +612,17 @@ class OverlayViewBuilder(private val context: Context) {
                     text = "✕"
                     contentDescription = "关闭"
                     gravity = Gravity.CENTER
-                    minimumWidth = dp(44)
-                    minimumHeight = dp(44)
+                    minimumWidth = dp(40)
+                    minimumHeight = dp(40)
                     setTextColor(p.text)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-                    background = roundedBg(p.tonal, if (p.isDark) null else p.border, 22)
-                    layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(6) }
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                    background = roundedBg(p.tonal, if (p.isDark) null else p.border, 20)
+                    layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(6) }
                     setOnClickListener { onCollapse() }
                 })
             })
 
-            // Scope tabs: This Turn · This Chat · All
+            // Scope tabs: This Turn · This Chat · All (omit zero counts to reduce clutter)
             val turnCalls = if (activeTurnHash != null) {
                 state.calls.filter { it.binding?.turnHash == activeTurnHash }
             } else {
@@ -604,13 +638,17 @@ class OverlayViewBuilder(private val context: Context) {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(dp(12), 0, dp(12), dp(8))
 
-                addView(chipButton("单次 (${turnCalls.size})", scope == TraceScope.THIS_TURN, p) {
+                val turnLabel = if (turnCalls.isNotEmpty()) "单次 (${turnCalls.size})" else "单次"
+                val threadLabel = if (threadCalls.isNotEmpty()) "本会话 (${threadCalls.size})" else "本会话"
+                val allLabel = if (state.calls.isNotEmpty()) "全部 (${state.calls.size})" else "全部"
+
+                addView(chipButton(turnLabel, scope == TraceScope.THIS_TURN, p) {
                     onSelectScope(TraceScope.THIS_TURN)
                 })
-                addView(chipButton("本会话 (${threadCalls.size})", scope == TraceScope.THIS_THREAD, p) {
+                addView(chipButton(threadLabel, scope == TraceScope.THIS_THREAD, p) {
                     onSelectScope(TraceScope.THIS_THREAD)
                 })
-                addView(chipButton("全部 (${state.calls.size})", scope == TraceScope.ALL, p) {
+                addView(chipButton(allLabel, scope == TraceScope.ALL, p) {
                     onSelectScope(TraceScope.ALL)
                 })
             })
@@ -722,12 +760,12 @@ class OverlayViewBuilder(private val context: Context) {
 
             if (visibleCalls.isEmpty()) {
                 val emptyMsg = when (scope) {
-                    TraceScope.THIS_TURN -> "当前这一轮问答暂无已绑定的工具调用（新发起的问答会自动归档）。"
-                    TraceScope.THIS_THREAD -> "当前会话暂无已绑定的工具调用，可切换到「全部」查看未归类历史记录。"
+                    TraceScope.THIS_TURN -> "本轮暂无工具调用"
+                    TraceScope.THIS_THREAD -> "当前会话暂无工具调用"
                     TraceScope.ALL -> if (state.connectionState == ConnectionState.CONNECTED) {
-                        "Connected — waiting for Gemini MCP tool calls."
+                        "暂无工具调用"
                     } else {
-                        "No tool calls yet."
+                        "未连接"
                     }
                 }
                 listContainer.addView(TextView(context).apply {
@@ -735,7 +773,7 @@ class OverlayViewBuilder(private val context: Context) {
                     setTextColor(p.muted)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                     gravity = Gravity.CENTER
-                    setPadding(dp(12), dp(20), dp(12), dp(20))
+                    setPadding(dp(12), dp(18), dp(12), dp(18))
                 })
             } else if (scope == TraceScope.THIS_THREAD) {
                 // Group calls by Q&A turn inside the thread view!
@@ -783,24 +821,6 @@ class OverlayViewBuilder(private val context: Context) {
                 )
                 addView(listContainer)
             })
-        }
-    }
-
-    private fun statusPill(conn: ConnectionState, p: OverlayPalette): TextView {
-        val (label, bg, fg) = when (conn) {
-            ConnectionState.CONNECTED -> Triple("Live", p.okSoft, p.ok)
-            ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> Triple("Sync…", p.tonal, p.warn)
-            ConnectionState.UNAUTHORIZED -> Triple("Auth", p.errSoft, p.err)
-            ConnectionState.ERROR -> Triple("Offline", p.errSoft, p.err)
-            ConnectionState.IDLE -> Triple("Idle", p.tonal, p.muted)
-        }
-        return TextView(context).apply {
-            text = label
-            setTextColor(fg)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            background = roundedBg(bg, null, 12)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
         }
     }
 
