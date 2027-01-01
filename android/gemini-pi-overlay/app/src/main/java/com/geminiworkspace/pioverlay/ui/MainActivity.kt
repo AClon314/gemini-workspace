@@ -85,7 +85,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "Gemini Pi Overlay"
+            text = "Gemini Trace"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             setTextColor(p.text)
         })

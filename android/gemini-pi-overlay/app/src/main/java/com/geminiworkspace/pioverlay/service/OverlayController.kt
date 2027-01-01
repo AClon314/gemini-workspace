@@ -61,9 +61,12 @@ class OverlayController(
     private var lastState: StreamUiState = StreamUiState()
     private var lastAnchor: ViewportAnchor? = null
     private var userDragged = false
+    private var drawerDragged = false
 
     private var manualX = 24
     private var manualY = 300
+    private var drawerManualX = 24
+    private var drawerManualY = 200
     private var lastPillMaxWidthPx: Int? = null
     private var activeCanvasRect: Rect? = null
     private var activeDrawerBarRect: Rect? = null
@@ -116,10 +119,12 @@ class OverlayController(
 
     fun resetManualDrag() {
         userDragged = false
+        drawerDragged = false
     }
 
     fun onOrientationChanged() {
         userDragged = false
+        drawerDragged = false
         lastAnchor = null
         activeCanvasRect = null
         activeDrawerBarRect = null
@@ -188,14 +193,16 @@ class OverlayController(
         val lp = layoutParams ?: return
         if (!attached) return
 
-        // Expanded Trace Drawer stays pinned cleanly inside the safe viewport
+        // Expanded Trace Drawer stays pinned cleanly inside the safe viewport unless dragged
         if (expanded) {
             showingLiveCanvas = false
             container.visibility = View.VISIBLE
             container.clipBounds = null
-            val safeVp = anchor?.safeViewportRect
-            if (safeVp != null && !userDragged) {
-                val targetY = (safeVp.top + dp(8)).coerceAtLeast(dp(48))
+            if (drawerDragged) {
+                updateWindowPosition(container, lp, drawerManualX, drawerManualY)
+            } else {
+                val safeVp = anchor?.safeViewportRect
+                val targetY = ((safeVp?.top ?: dp(96)) + dp(8)).coerceAtLeast(dp(48))
                 val targetX = dp(12)
                 updateWindowPosition(container, lp, targetX, targetY)
             }
@@ -297,8 +304,17 @@ class OverlayController(
             rebuildContent()
         }
 
-        val viewHeight = container.height.takeIf { it > 0 } ?: dp(34)
-        val viewWidth = container.width.takeIf { it > 0 } ?: dp(180)
+        val child = container.getChildAt(0)
+        val (viewWidth, viewHeight) = if (child != null) {
+            val wSpec = View.MeasureSpec.makeMeasureSpec(screenWidth, View.MeasureSpec.AT_MOST)
+            val hSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            child.measure(wSpec, hSpec)
+            val mw = child.measuredWidth.takeIf { it > 0 } ?: dp(80)
+            val mh = child.measuredHeight.takeIf { it > 0 } ?: dp(48)
+            mw to mh
+        } else {
+            (container.width.takeIf { it > 0 } ?: dp(80)) to (container.height.takeIf { it > 0 } ?: dp(48))
+        }
         val anchorRect = anchor.anchorRect
         val slotRect = anchor.actionBarSlotRect
         val topBarSlot = anchor.topBarSlotRect
@@ -468,21 +484,24 @@ class OverlayController(
                     activePromptPreview = lastAnchor?.activePromptPreview,
                     showAllSessions = showAllSessions,
                     expandedCallId = expandedCallId,
-                    isManualPosition = userDragged,
+                    isManualPosition = userDragged || drawerDragged,
                     onSelectScope = { nextScope ->
                         selectedScope = nextScope
                         rebuildContent()
                     },
                     onSnapToAnchor = {
                         userDragged = false
+                        drawerDragged = false
                         expanded = false
                         rebuildContent()
                         updateViewportAnchor(lastAnchor)
+                        container.post { if (!expanded) updateViewportAnchor(lastAnchor) }
                     },
                     onCollapse = {
                         expanded = false
                         rebuildContent()
                         updateViewportAnchor(lastAnchor)
+                        container.post { if (!expanded) updateViewportAnchor(lastAnchor) }
                     },
                     onPinSession = { sid ->
                         showAllSessions = false
@@ -497,7 +516,10 @@ class OverlayController(
                         expandedCallId = if (expandedCallId == id) null else id
                         rebuildContent()
                     },
-                )
+                ).also { drawerView ->
+                    val dragHandle = drawerView.findViewWithTag<View>("drawer_drag_handle") ?: drawerView
+                    attachDragBehavior(dragHandle, isDrawer = true)
+                }
             }
             showingDrawerBar && activeDrawerBarRect != null -> {
                 val threadKey = lastAnchor?.activeThreadKey
@@ -607,7 +629,7 @@ class OverlayController(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun attachDragBehavior(target: View) {
+    private fun attachDragBehavior(target: View, isDrawer: Boolean = false) {
         var initialX = 0
         var initialY = 0
         var touchStartX = 0f
@@ -624,26 +646,35 @@ class OverlayController(
                     touchStartX = event.rawX
                     touchStartY = event.rawY
                     dragged = false
-                    false
+                    // Return true on drawer header so ACTION_MOVE events continue streaming
+                    isDrawer
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (touchStartX - event.rawX).toInt()
                     val dy = (event.rawY - touchStartY).toInt()
                     if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                         dragged = true
-                        userDragged = true
                         container.clipBounds = null
-                        lp.x = (initialX + dx).coerceAtLeast(8)
-                        lp.y = (initialY + dy).coerceAtLeast(48)
-                        manualX = lp.x
-                        manualY = lp.y
+                        val maxX = (context.resources.displayMetrics.widthPixels - dp(64)).coerceAtLeast(8)
+                        val maxY = (context.resources.displayMetrics.heightPixels - dp(80)).coerceAtLeast(48)
+                        lp.x = (initialX + dx).coerceIn(8, maxX)
+                        lp.y = (initialY + dy).coerceIn(48, maxY)
+                        if (isDrawer) {
+                            drawerDragged = true
+                            drawerManualX = lp.x
+                            drawerManualY = lp.y
+                        } else {
+                            userDragged = true
+                            manualX = lp.x
+                            manualY = lp.y
+                        }
                         try {
                             windowManager.updateViewLayout(container, lp)
                         } catch (_: Exception) {
                         }
                         true
                     } else {
-                        false
+                        isDrawer
                     }
                 }
                 MotionEvent.ACTION_UP -> dragged

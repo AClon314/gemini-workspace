@@ -89,7 +89,7 @@ class PiOverlayService : Service() {
         val mgr = getSystemService(NotificationManager::class.java)
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Gemini Pi Overlay (Fallback)",
+            "Gemini Trace (Fallback)",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
             description = "Fallback always-on overlay when Accessibility mode is off."
@@ -114,7 +114,7 @@ class PiOverlayService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Gemini Pi Overlay (Fallback)")
+            .setContentTitle("Gemini Trace (Fallback)")
             .setContentText("Showing always-on MCP trace overlay")
             .setOngoing(true)
             .setContentIntent(openIntent)

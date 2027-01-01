@@ -170,10 +170,10 @@ def _format_pill_label(
     if thread_calls > 0:
         return f"{thread_calls} 条"
     if has_active_scope:
-        return "Pi"
+        return "Gemini"
     if global_calls > 0:
         return f"{global_calls} 条"
-    return "Pi"
+    return "Gemini"
 
 
 def test_unified_pill_copy_never_leaks_global_sessions_in_new_chat() -> None:
@@ -186,7 +186,7 @@ def test_unified_pill_copy_never_leaks_global_sessions_in_new_chat() -> None:
         has_active_scope=True,
         global_calls=42,
     )
-    assert label == "Pi"
+    assert label == "Gemini"
     assert "session" not in label.lower()
     assert "42" not in label
 

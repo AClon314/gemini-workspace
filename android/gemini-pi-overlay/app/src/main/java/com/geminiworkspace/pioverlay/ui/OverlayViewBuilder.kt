@@ -134,7 +134,6 @@ class OverlayViewBuilder(private val context: Context) {
             else -> p.err
         }
 
-        val compact = true
         val running = if (hasActiveScope) scopedRunningCount else cluster.runningCallCount
         val label = when {
             state.connectionState == ConnectionState.UNAUTHORIZED -> "鉴权"
@@ -143,36 +142,39 @@ class OverlayViewBuilder(private val context: Context) {
             running > 0 -> "⚡$running"
             turnCallCount > 0 -> "$turnCallCount 条"
             threadCallCount > 0 -> "$threadCallCount 条"
-            hasActiveScope -> "Pi"
+            hasActiveScope -> "Gemini"
             state.calls.isNotEmpty() -> "${state.calls.size} 条"
-            else -> "Pi"
+            else -> "Gemini"
         }
 
         val textMaxWidth = if (maxWidthPx != null) {
-            (maxWidthPx - dp(32)).coerceAtLeast(dp(44))
+            (maxWidthPx - dp(36)).coerceAtLeast(dp(48))
         } else {
             dp(190)
         }
 
+        // Material Design 3 minimum touch target: 48dp height x >=64dp width
         return LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            minimumWidth = dp(68)
             background = roundedBg(p.surface, p.border, 24)
             elevation = dp(4).toFloat()
-            setPadding(dp(10), dp(6), dp(12), dp(6))
+            setPadding(dp(14), dp(10), dp(16), dp(10))
             setOnClickListener { onToggleExpand() }
 
-            addView(dotView(dotColor, 7))
+            addView(dotView(dotColor, 8))
 
             addView(TextView(context).apply {
                 text = label
                 setTextColor(p.text)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (compact) 11.5f else 12.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 maxWidth = textMaxWidth
-                setPadding(dp(7), 0, 0, 0)
+                setPadding(dp(8), 0, 0, 0)
             })
         }
     }
@@ -213,9 +215,9 @@ class OverlayViewBuilder(private val context: Context) {
         }
 
         val headerTitle = when {
-            turnRunningCount > 0 -> "Pi Agent · Executing ($turnRunningCount)"
-            visibleCalls.isNotEmpty() -> "Pi Agent · This Turn (${visibleCalls.size})"
-            else -> "Pi Agent · Thinking"
+            turnRunningCount > 0 -> "Gemini Trace · 执行中 ($turnRunningCount)"
+            visibleCalls.isNotEmpty() -> "Gemini Trace · 单次 (${visibleCalls.size})"
+            else -> "Gemini Trace · 思考中"
         }
 
         val maxScrollBody = (maxCanvasHeightPx - dp(56)).coerceAtLeast(dp(84))
@@ -257,9 +259,13 @@ class OverlayViewBuilder(private val context: Context) {
 
                 addView(TextView(context).apply {
                     text = "▾"
-                    setTextColor(p.muted)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                    setPadding(dp(10), dp(2), dp(6), dp(2))
+                    gravity = Gravity.CENTER
+                    minimumWidth = dp(48)
+                    minimumHeight = dp(48)
+                    setTextColor(p.text)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                    background = roundedBg(p.tonal, null, 24)
+                    layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(6) }
                     setOnClickListener { onMinimize() }
                 })
             })
@@ -272,7 +278,7 @@ class OverlayViewBuilder(private val context: Context) {
             if (visibleCalls.isEmpty()) {
                 body.addView(TextView(context).apply {
                     val cursor = if (cursorVisible) " ▍" else ""
-                    text = "Waiting for workspace tool calls…$cursor"
+                    text = "等待工作区工具调用…$cursor"
                     setTextColor(p.muted)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     typeface = Typeface.MONOSPACE
@@ -516,16 +522,18 @@ class OverlayViewBuilder(private val context: Context) {
             elevation = dp(10).toFloat()
             layoutParams = ViewGroup.LayoutParams(drawerWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
 
-            // Header
+            // Header (draggable handle)
             addView(LinearLayout(context).apply {
+                tag = "drawer_drag_handle"
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(11), dp(10), dp(11))
+                minimumHeight = dp(56)
+                setPadding(dp(14), dp(6), dp(8), dp(6))
 
                 addView(TextView(context).apply {
-                    text = "Pi Trace"
+                    text = "⠿ Gemini Trace"
                     setTextColor(p.text)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 })
@@ -535,18 +543,26 @@ class OverlayViewBuilder(private val context: Context) {
                 if (isManualPosition && onSnapToAnchor != null) {
                     addView(TextView(context).apply {
                         text = "⌖"
+                        gravity = Gravity.CENTER
+                        minimumWidth = dp(48)
+                        minimumHeight = dp(48)
                         setTextColor(p.accent)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                        setPadding(dp(10), dp(2), dp(4), dp(2))
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                        background = roundedBg(p.accentSoft, null, 24)
+                        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(6) }
                         setOnClickListener { onSnapToAnchor() }
                     })
                 }
 
                 addView(TextView(context).apply {
                     text = "▾"
-                    setTextColor(p.muted)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-                    setPadding(dp(10), dp(2), dp(6), dp(2))
+                    gravity = Gravity.CENTER
+                    minimumWidth = dp(48)
+                    minimumHeight = dp(48)
+                    setTextColor(p.text)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                    background = roundedBg(p.tonal, null, 24)
+                    layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(6) }
                     setOnClickListener { onCollapse() }
                 })
             })
@@ -567,7 +583,7 @@ class OverlayViewBuilder(private val context: Context) {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(dp(12), 0, dp(12), dp(8))
 
-                addView(chipButton("单轮 (${turnCalls.size})", scope == TraceScope.THIS_TURN, p) {
+                addView(chipButton("单次 (${turnCalls.size})", scope == TraceScope.THIS_TURN, p) {
                     onSelectScope(TraceScope.THIS_TURN)
                 })
                 addView(chipButton("本会话 (${threadCalls.size})", scope == TraceScope.THIS_THREAD, p) {
@@ -752,15 +768,18 @@ class OverlayViewBuilder(private val context: Context) {
     private fun chipButton(label: String, active: Boolean, p: OverlayPalette, onClick: () -> Unit): TextView =
         TextView(context).apply {
             text = label
+            gravity = Gravity.CENTER
+            minimumHeight = dp(40)
+            minimumWidth = dp(48)
             setTextColor(if (active) p.accentText else p.text)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            background = roundedBg(if (active) p.accentSoft else p.tonal, null, 16)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = roundedBg(if (active) p.accentSoft else p.tonal, null, 20)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { marginEnd = dp(6) }
+            ).apply { marginEnd = dp(8) }
             setOnClickListener { onClick() }
         }
 
