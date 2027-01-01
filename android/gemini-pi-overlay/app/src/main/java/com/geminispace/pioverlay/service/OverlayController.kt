@@ -10,11 +10,14 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.TextView
 import com.geminispace.pioverlay.data.CallStatus
 import com.geminispace.pioverlay.data.SessionClusterer
 import com.geminispace.pioverlay.data.StreamUiState
@@ -51,6 +54,7 @@ class OverlayController(
     private var attached = false
 
     private var expanded = false
+    private var windowFocusable = false
     private var selectedScope = TraceScope.THIS_TURN
     private var wasStreaming = false
     private var pinnedSessionId: String? = null
@@ -209,7 +213,10 @@ class OverlayController(
         }
         lastState = state
         if (!attached) return
-        rebuildContent()
+        val container = rootContainer
+        if (!(expanded && container != null && hasActiveTextSelection(container))) {
+            rebuildContent()
+        }
         if (showingLiveCanvas && !expanded) {
             rebuildLiveCanvasContent()
             scheduleLiveTick()
@@ -235,7 +242,7 @@ class OverlayController(
         if (!attached) return
 
         // Refresh pill/drawer immediately when streaming finishes so finalized toks/s is rendered
-        if (prevWasStreaming && !streamingNow) {
+        if (prevWasStreaming && !streamingNow && !(expanded && hasActiveTextSelection(container))) {
             rebuildContent()
         }
 
@@ -431,9 +438,39 @@ class OverlayController(
             }
         }
 
-        val container = FrameLayout(context)
+        val container = object : FrameLayout(context) {
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_OUTSIDE -> {
+                        // Immediately yield focus back to Gemini / IME when tapping outside the drawer
+                        if (windowFocusable) {
+                            setWindowFocusable(false)
+                        }
+                    }
+                    MotionEvent.ACTION_DOWN -> {
+                        // Re-acquire window focus when interacting with expanded drawer so TextView selection works
+                        if (expanded && !windowFocusable) {
+                            setWindowFocusable(true)
+                        }
+                    }
+                }
+                return super.dispatchTouchEvent(ev)
+            }
+
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (expanded && event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                    expanded = false
+                    setWindowFocusable(false)
+                    rebuildContent()
+                    updateViewportAnchor(lastAnchor)
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }
         rootContainer = container
         layoutParams = params
+        windowFocusable = false
         attached = true
         rebuildContent()
         try {
@@ -444,8 +481,39 @@ class OverlayController(
             Log.e("GeminiPiOverlay", "attachOverlay failed: ${e.javaClass.simpleName}: ${e.message}", e)
             rootContainer = null
             layoutParams = null
+            windowFocusable = false
             attached = false
         }
+    }
+
+    private fun setWindowFocusable(focusable: Boolean) {
+        if (windowFocusable == focusable) return
+        val container = rootContainer ?: return
+        val lp = layoutParams ?: return
+        windowFocusable = focusable
+        lp.flags = if (focusable) {
+            (lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        } else {
+            (lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) and
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL.inv() and
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH.inv()
+        }
+        try {
+            windowManager.updateViewLayout(container, lp)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hasActiveTextSelection(view: View): Boolean {
+        if (view is TextView && view.hasSelection()) return true
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                if (hasActiveTextSelection(view.getChildAt(i))) return true
+            }
+        }
+        return false
     }
 
     private fun updateLiveCanvasWindow(anchor: ViewportAnchor, safeVp: Rect?, screenWidth: Int) {
@@ -597,6 +665,7 @@ class OverlayController(
         }
         rootContainer = null
         layoutParams = null
+        windowFocusable = false
         attached = false
     }
 
@@ -609,6 +678,7 @@ class OverlayController(
                 container.clipBounds = null
                 container.visibility = View.VISIBLE
                 container.alpha = 1f
+                setWindowFocusable(true)
                 builder.buildDrawer(
                     state = lastState,
                     cluster = cluster,
@@ -631,12 +701,14 @@ class OverlayController(
                         userDragged = false
                         drawerDragged = false
                         expanded = false
+                        setWindowFocusable(false)
                         rebuildContent()
                         updateViewportAnchor(lastAnchor)
                         container.post { if (!expanded) updateViewportAnchor(lastAnchor) }
                     },
                     onCollapse = {
                         expanded = false
+                        setWindowFocusable(false)
                         rebuildContent()
                         updateViewportAnchor(lastAnchor)
                         container.post { if (!expanded) updateViewportAnchor(lastAnchor) }
@@ -660,6 +732,7 @@ class OverlayController(
                 }
             }
             showingDrawerBar && activeDrawerBarRect != null -> {
+                setWindowFocusable(false)
                 val threadKey = lastAnchor?.activeThreadKey
                 val threadCount = if (threadKey != null) {
                     lastState.calls.count { it.binding?.threadKey == threadKey }
@@ -680,6 +753,7 @@ class OverlayController(
                 )
             }
             else -> {
+                setWindowFocusable(false)
                 val turnHash = lastAnchor?.activeTurnHash
                 val threadKey = lastAnchor?.activeThreadKey
                 val hasActiveScope = threadKey != null || turnHash != null

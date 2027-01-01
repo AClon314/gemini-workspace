@@ -1,5 +1,7 @@
 package com.geminispace.pioverlay.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
@@ -7,6 +9,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -917,6 +920,17 @@ class OverlayViewBuilder(private val context: Context) {
         }
     }
 
+    private fun themedTextContext(): Context {
+        val isNight = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val themeRes = if (isNight) {
+            android.R.style.Theme_DeviceDefault
+        } else {
+            android.R.style.Theme_DeviceDefault_Light
+        }
+        return ContextThemeWrapper(context, themeRes)
+    }
+
     private fun codeSection(title: String, body: String, p: OverlayPalette): LinearLayout =
         LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -925,18 +939,43 @@ class OverlayViewBuilder(private val context: Context) {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(6) }
 
-            addView(TextView(context).apply {
-                text = title
-                setTextColor(p.muted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-                typeface = Typeface.DEFAULT_BOLD
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+
+                addView(TextView(context).apply {
+                    text = title
+                    setTextColor(p.muted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+
+                addView(TextView(context).apply {
+                    text = "复制"
+                    setTextColor(p.accent)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    background = roundedBg(p.tonal, p.border, 8)
+                    setPadding(dp(7), dp(2), dp(7), dp(2))
+                    setOnClickListener { view ->
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText(title, body))
+                        val tv = view as TextView
+                        tv.text = "已复制"
+                        tv.postDelayed({ tv.text = "复制" }, 1_200L)
+                    }
+                })
             })
 
-            addView(TextView(context).apply {
+            addView(TextView(themedTextContext()).apply {
                 text = body
                 setTextColor(p.text)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 typeface = Typeface.MONOSPACE
+                setTextIsSelectable(true)
+                isFocusable = true
+                isFocusableInTouchMode = true
                 background = roundedBg(p.codeBg, null, 8)
                 setPadding(dp(8), dp(6), dp(8), dp(6))
                 layoutParams = LinearLayout.LayoutParams(
