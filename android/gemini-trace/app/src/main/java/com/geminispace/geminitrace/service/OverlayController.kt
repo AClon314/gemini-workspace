@@ -36,6 +36,7 @@ import kotlin.math.abs
  */
 class OverlayController(
     private val context: Context,
+    private val onEmergencyKill: (() -> Unit)? = null,
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val builder = OverlayViewBuilder(context)
@@ -696,6 +697,7 @@ class OverlayController(
                 rebuildLiveCanvasContent(force = true)
             },
             onOpenFullDrawer = { openTraceDrawer(TraceScope.THIS_TURN) },
+            onEmergencyKill = onEmergencyKill,
         )
         liveCanvasUserTouching = false
         container.removeAllViews()

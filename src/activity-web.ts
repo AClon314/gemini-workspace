@@ -6,12 +6,25 @@ export const SPACE_WEB_PATH = "/web";
 const SESSION_COOKIE = "gemini_space_web_session";
 const SESSION_COOKIE_MAX_AGE_SEC = 24 * 60 * 60;
 
+export interface McpInspectPayload {
+  name: string;
+  version: string;
+  instructions: string;
+  tools: Array<{
+    name: string;
+    description?: string;
+    inputSchema?: Record<string, unknown>;
+  }>;
+}
+
 export interface ActivityWebOptions {
   authorizedDevicesPath?: string;
   allowedOrigins?: string[];
   sseHeartbeatMs?: number;
   activity: ActivityStore;
   activeMcpSessions: () => number;
+  emergencyStop?: () => { killedTasks: number; killedExecutions: number };
+  mcpInspect?: () => McpInspectPayload;
 }
 
 export function createActivityWebRouter(options: ActivityWebOptions): Router {
@@ -21,6 +34,8 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     sseHeartbeatMs = 15_000,
     activity,
     activeMcpSessions,
+    emergencyStop,
+    mcpInspect,
   } = options;
   const router = express.Router();
   const deviceAuth = new DeviceAuthManager(authorizedDevicesPath);
@@ -96,7 +111,7 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     res.redirect(303, `${SPACE_WEB_PATH}/`);
   });
 
-  router.options(["/api/calls", "/api/events", "/api/bindings", "/api/auth/challenge", "/api/auth/verify"], (req, res) => {
+  router.options(["/api/calls", "/api/events", "/api/bindings", "/api/kill-all", "/api/mcp/inspect", "/api/auth/challenge", "/api/auth/verify"], (req, res) => {
     if (!checkApiOrigin(req, res)) return;
     res.status(204).end();
   });
@@ -221,6 +236,37 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
       ok: true,
       bound: saved.length,
       threads: activity.listThreads(),
+    });
+  });
+
+  router.post("/api/kill-all", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    if (!checkApiAuth(req, res)) return;
+
+    const result = emergencyStop ? emergencyStop() : { killedTasks: 0, killedExecutions: 0 };
+    res.json({
+      ok: true,
+      killedTasks: result.killedTasks,
+      killedExecutions: result.killedExecutions,
+    });
+  });
+
+  router.get("/api/mcp/inspect", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    if (!checkApiAuth(req, res)) return;
+
+    if (!mcpInspect) {
+      res.status(404).json({ error: "MCP inspection not configured" });
+      return;
+    }
+    const payload = mcpInspect();
+    res.json({
+      ok: true,
+      name: payload.name,
+      version: payload.version,
+      instructions: payload.instructions,
+      toolCount: payload.tools.length,
+      tools: payload.tools,
     });
   });
 
@@ -579,10 +625,21 @@ function renderDashboardHtml(data: {
     h1 { margin: 0; font-size: 18px; }
     .hdr-right { display: flex; gap: 12px; align-items: center; font-size: 13px; color: #94a3b8; }
     .btn { padding: 6px 12px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #e2e8f0; text-decoration: none; cursor: pointer; font-size: 13px; }
+    .btn.danger { background: #7f1d1d; border-color: #ef4444; color: #fee2e2; font-weight: 600; }
+    .btn.danger:hover { background: #991b1b; }
     .container { max-width: 1060px; margin: 20px auto; padding: 0 20px; }
     .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
     .chip { padding: 6px 11px; border-radius: 999px; background: #111827; border: 1px solid #1f2937; color: #cbd5e1; text-decoration: none; font-size: 13px; }
     .chip.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    .toast { display: none; margin-bottom: 14px; padding: 10px 14px; border-radius: 8px; font-size: 13px; border: 1px solid #334155; background: #111827; color: #e2e8f0; }
+    .toast.ok { border-color: #059669; color: #6ee7b7; }
+    .toast.err { border-color: #dc2626; color: #fca5a5; }
+    details.inspect { margin-bottom: 16px; border: 1px solid #1f2937; border-radius: 10px; background: #0f172a; overflow: hidden; }
+    details.inspect > summary { padding: 10px 14px; cursor: pointer; font-size: 13px; font-weight: 600; color: #93c5fd; list-style: none; display: flex; align-items: center; justify-content: space-between; }
+    .inspect-body { padding: 12px 14px; border-top: 1px solid #1f2937; background: #030712; }
+    .tool-item { margin-top: 8px; border: 1px solid #1f2937; border-radius: 8px; background: #0b1120; }
+    .tool-item > summary { padding: 8px 12px; cursor: pointer; font-size: 12.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #e2e8f0; list-style: none; }
+    .tool-item > div { padding: 8px 12px; border-top: 1px solid #1f2937; }
     details.call { margin-bottom: 8px; border: 1px solid #1f2937; border-radius: 10px; background: #111827; overflow: hidden; }
     details.call.err { border-color: #7f1d1d; }
     details.call.run { border-color: #1d4ed8; }
@@ -601,17 +658,97 @@ function renderDashboardHtml(data: {
 </head>
 <body>
   <header>
-    <h1>Gemini Space AGY Bridge · Activity</h1>
+    <h1>Gemini Space · Activity</h1>
     <div class="hdr-right">
-      <span>Live AGY sessions: <strong>${data.activeSessions}</strong></span>
+      <span>Sessions: <strong>${data.activeSessions}</strong></span>
+      <button id="killBtn" class="btn danger" type="button">Kill All</button>
       <a class="btn" href="${SPACE_WEB_PATH}/${data.selectedSession ? `?session=${encodeURIComponent(data.selectedSession)}` : ""}">Refresh</a>
       <form method="post" action="${SPACE_WEB_PATH}/logout" style="margin:0"><button class="btn" type="submit">Sign out</button></form>
     </div>
   </header>
   <div class="container">
+    <div id="toast" class="toast"></div>
+    <details id="inspectBox" class="inspect">
+      <summary>
+        <span>MCP Instructions &amp; Tool Schemas</span>
+        <span id="inspectMeta" style="color:#64748b;font-weight:400;font-size:12px;">Click to preview</span>
+      </summary>
+      <div id="inspectBody" class="inspect-body">
+        <span class="empty">Loading…</span>
+      </div>
+    </details>
     <div class="chips">${sessionChips}</div>
     ${rows}
   </div>
+  <script>
+  (function () {
+    const killBtn = document.getElementById("killBtn");
+    const toast = document.getElementById("toast");
+    const inspectBox = document.getElementById("inspectBox");
+    const inspectBody = document.getElementById("inspectBody");
+    const inspectMeta = document.getElementById("inspectMeta");
+    let armed = false;
+    let armTimer = null;
+    let inspectLoaded = false;
+
+    function showToast(msg, cls) {
+      toast.textContent = msg;
+      toast.className = "toast " + (cls || "");
+      toast.style.display = "block";
+    }
+
+    function escHtml(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    killBtn.addEventListener("click", async () => {
+      if (!armed) {
+        armed = true;
+        killBtn.textContent = "Confirm Kill?";
+        clearTimeout(armTimer);
+        armTimer = setTimeout(() => { armed = false; killBtn.textContent = "Kill All"; }, 4000);
+        return;
+      }
+      armed = false;
+      clearTimeout(armTimer);
+      killBtn.disabled = true;
+      killBtn.textContent = "Stopping…";
+      try {
+        const r = await fetch("${SPACE_WEB_PATH}/api/kill-all", { method: "POST" });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+        showToast("Emergency stop executed: " + d.killedTasks + " shell task(s), " + d.killedExecutions + " script(s) terminated.", "ok");
+      } catch (e) {
+        showToast("Kill failed: " + (e && e.message ? e.message : String(e)), "err");
+      } finally {
+        killBtn.disabled = false;
+        killBtn.textContent = "Kill All";
+      }
+    });
+
+    inspectBox.addEventListener("toggle", async () => {
+      if (!inspectBox.open || inspectLoaded) return;
+      try {
+        const r = await fetch("${SPACE_WEB_PATH}/api/mcp/inspect");
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+        inspectLoaded = true;
+        inspectMeta.textContent = d.name + " v" + d.version + " · " + d.toolCount + " tools";
+        const toolsHtml = (d.tools || []).map((t) =>
+          '<details class="tool-item"><summary>' + escHtml(t.name) + '</summary><div>' +
+          '<div class="lbl">Description</div><pre>' + escHtml(t.description || "") + '</pre>' +
+          '<div class="lbl">Input Schema</div><pre>' + escHtml(JSON.stringify(t.inputSchema || {}, null, 2)) + '</pre>' +
+          '</div></details>'
+        ).join("");
+        inspectBody.innerHTML =
+          '<div class="lbl">Server Instructions</div><pre>' + escHtml(d.instructions || "") + '</pre>' +
+          '<div class="lbl">Exposed Tools (' + d.toolCount + ')</div>' + toolsHtml;
+      } catch (e) {
+        inspectBody.innerHTML = '<span class="empty">Failed to load: ' + escHtml(e && e.message ? e.message : String(e)) + '</span>';
+      }
+    });
+  })();
+  </script>
 </body>
 </html>`;
 }

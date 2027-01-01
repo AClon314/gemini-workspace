@@ -207,6 +207,55 @@ class ActivityStreamClient(
         }
     }
 
+    fun killAllRunning(
+        config: GeminiTraceConfig,
+        onResult: ((Result<String>) -> Unit)? = null,
+    ) {
+        val baseUrl = config.normalizedServerUrl
+        scope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                var token = resolveBearerTokenSync(config)
+                fun doPost(bearer: String): Pair<Int, String> {
+                    val conn = (URL("$baseUrl/web/api/kill-all").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        connectTimeout = 8_000
+                        readTimeout = 8_000
+                        setRequestProperty("Authorization", "Bearer $bearer")
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
+                    return try {
+                        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write("{}") }
+                        val code = conn.responseCode
+                        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                        val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                        code to body
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+                var (code, body) = doPost(token)
+                if (code == 401) {
+                    clearDeviceSession()
+                    token = resolveBearerTokenSync(config, forceRefresh = true)
+                    val retry = doPost(token)
+                    code = retry.first
+                    body = retry.second
+                }
+                if (code !in 200..299) {
+                    throw HttpStatusException(code, "HTTP $code")
+                }
+                val json = JSONObject(body)
+                val tasks = json.optInt("killedTasks", 0)
+                val execs = json.optInt("killedExecutions", 0)
+                "已终止 $tasks 个命令, $execs 个脚本"
+            }
+            if (onResult != null) {
+                withContext(Dispatchers.Main) { onResult(res) }
+            }
+        }
+    }
+
     private fun applyBindingsLocally(bindings: List<TraceBinding>) {
         val byCallId = bindings.associateBy { it.callId }
         _state.update { current ->

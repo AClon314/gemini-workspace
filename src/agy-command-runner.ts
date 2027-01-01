@@ -810,7 +810,8 @@ export async function executeManageTask(
   throw new AgyToolExecutionError(`unsupported action: ${action}`);
 }
 
-export function killAllSessionTasks(tasksByStep: Map<number, ManagedTaskRecord>): void {
+export function killAllSessionTasks(tasksByStep: Map<number, ManagedTaskRecord>): number {
+  let killed = 0;
   for (const record of tasksByStep.values()) {
     if (record.status === "RUNNING") {
       record.killedByUser = true;
@@ -818,6 +819,8 @@ export function killAllSessionTasks(tasksByStep: Map<number, ManagedTaskRecord>)
       record.status = "CANCELED";
       for (const w of [...record.waiters]) w();
       record.waiters.clear();
+      killed += 1;
     }
   }
+  return killed;
 }

@@ -135,6 +135,16 @@ export async function createServer(
         sseHeartbeatMs: config.activity.sseHeartbeatMs,
         activity: activityStore,
         activeMcpSessions: () => bridge.activeSessionCount(),
+        emergencyStop: () => ({
+          killedTasks: bridge.killAllRunningTasks(),
+          killedExecutions: codeMode?.cancelAllRunning() ?? 0,
+        }),
+        mcpInspect: () => ({
+          name: "gemini-space",
+          version: GEMINI_SPACE_VERSION,
+          instructions,
+          tools: cachedAllTools,
+        }),
       }),
     );
   }

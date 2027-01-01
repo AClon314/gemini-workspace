@@ -237,6 +237,7 @@ class OverlayViewBuilder(private val context: Context) {
         toksPerSec: Double? = null,
         onToggleCall: (Long) -> Unit,
         onOpenFullDrawer: () -> Unit,
+        onEmergencyKill: (() -> Unit)? = null,
     ): LinearLayout {
         val p = OverlayPalette.forContext(context)
         // Strictly scope live execution canvas to THIS single turn only (never mix earlier turns)
@@ -300,6 +301,10 @@ class OverlayViewBuilder(private val context: Context) {
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                         ).apply { marginEnd = dp(6) }
                     })
+                }
+
+                if (turnRunningCount > 0 && onEmergencyKill != null) {
+                    addView(emergencyKillPill(p, onEmergencyKill))
                 }
 
                 addView(TextView(context).apply {
@@ -549,6 +554,7 @@ class OverlayViewBuilder(private val context: Context) {
         onPinSession: (String?) -> Unit,
         onShowAll: () -> Unit,
         onToggleCall: (Long) -> Unit,
+        onEmergencyKill: (() -> Unit)? = null,
     ): LinearLayout {
         val p = OverlayPalette.forContext(context)
         val screenWidth = context.resources.displayMetrics.widthPixels
@@ -594,6 +600,10 @@ class OverlayViewBuilder(private val context: Context) {
                         marginStart = dp(8)
                     }
                 })
+
+                if (cluster.runningCallCount > 0 && onEmergencyKill != null) {
+                    addView(emergencyKillPill(p, onEmergencyKill))
+                }
 
                 addView(TextView(context).apply {
                     text = "⚙"
@@ -821,6 +831,39 @@ class OverlayViewBuilder(private val context: Context) {
                 )
                 addView(listContainer)
             })
+        }
+    }
+
+    private fun emergencyKillPill(p: OverlayPalette, onEmergencyKill: () -> Unit): TextView {
+        var armed = false
+        return TextView(context).apply {
+            text = "急停"
+            setTextColor(p.err)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            background = roundedBg(p.errSoft, p.err, 12)
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                if (!armed) {
+                    armed = true
+                    text = "确认急停?"
+                    postDelayed({
+                        if (armed) {
+                            armed = false
+                            text = "急停"
+                        }
+                    }, 3_500L)
+                } else {
+                    armed = false
+                    text = "停止中…"
+                    isEnabled = false
+                    onEmergencyKill()
+                }
+            }
         }
     }
 

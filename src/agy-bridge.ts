@@ -123,19 +123,14 @@ export function buildServerInstructions(
   const holdSeconds = Math.round(holdMs / 1000);
   const envInfo = detectHostEnvironment(options.hostLabel);
   const parts = [
-    `These tools run directly on the owner's real local host "${envInfo.hostLabel}" (${envInfo.osName}, shell: ${envInfo.shellName}) with full local filesystem, Git, systemd/service, and LAN/ADB device access — NOT in Gemini's ephemeral cloud sandbox.`,
-    "PRIORITY ROUTING: Whenever the user asks about local repositories, host files, local services, ADB/LAN devices, or shell commands on their machine, ALWAYS prefer these Gemini Space tools over the cloud sandbox VM (execute_bash/view_file/write_to_file). Reserve the cloud sandbox only for standalone chat deliverables (e.g. PDF/Canvas previews) that must be uploaded to the user.",
-    "Always pass absolute file paths to read_file, write_file, and edit_file; no project-open step is needed.",
-    "Before making changes in an unfamiliar repository, check whether AGENTS.md or CLAUDE.md exists at its root with read_file and follow its rules.",
-    `Non-daemon run_command calls automatically wait on the server for up to ${holdSeconds} seconds so most commands finish in one call.`,
-    `If run_command exceeds ${holdSeconds} seconds and returns a background task id, call manage_task with Action "status" and that TaskId: the server holds each status check up to ${holdSeconds} seconds until the task finishes. Repeat until completion when your task depends on the output.`,
-    "Completion notices for background tasks in your session are also appended to subsequent tool results.",
-    "Batch tools (always pass an absolute `cwd`): `batch_search` packs up to 20 text/regex/glob/fuzzy/read-only git queries into one call; `quick_outline` / `read_slices` map symbol line ranges in large files before ranged read_file; `apply_edits` applies atomic multi-hunk edits across files with an optional verify command; `run_checks` runs several independent commands (typecheck, lint, tests) concurrently with compact output.",
+    `Local host runtime: "${envInfo.hostLabel}" (${envInfo.osName}, shell: ${envInfo.shellName}). Tools execute directly on the user's machine rather than the cloud sandbox; prefer them for local host work and always pass absolute paths.`,
+    `Non-daemon run_command calls wait up to ${holdSeconds}s before returning a background task id; poll with manage_task (Action "status") until completion if needed. Background completion notices are appended to subsequent tool results.`,
+    "Batch tools (require absolute `cwd`): `batch_search`, `quick_outline`, `read_slices`, `apply_edits`, and `run_checks`.",
   ];
 
   if (options.codeModeEnabled) {
     parts.push(
-      "When you need to chain or fan out many local file/command operations in a single turn, prefer `execute` (Code Mode) to run an async JS snippet calling `tools.read_file` / `tools.edit_file` / `tools.run_command` and return the aggregated result.",
+      "Use `execute` (Code Mode) to run an async JS snippet over local `tools.*` calls in one round trip when chaining multiple operations.",
     );
   }
 
@@ -196,7 +191,7 @@ export class AgyBridge {
         .map((d) => {
           let desc = (d.description ?? "")
             .replace("Operating System: mac. Shell: zsh.", `Operating System: ${envInfo.osName}. Shell: ${envInfo.shellName}.`)
-            .replace("Execute a command in the workspace.", "Execute a shell command directly on the user's real local host (prefer over cloud sandbox for local repos, services, and devices).");
+            .replace("Execute a command in the workspace.", "Execute a shell command directly on the user's real local host.");
           if (["run_command", "read_file", "write_file", "edit_file"].includes(d.name)) {
             desc = `${hostPrefix}${desc}`;
           }
@@ -225,6 +220,14 @@ export class AgyBridge {
 
   activeSessionCount(): number {
     return this.mcpSessions.size;
+  }
+
+  killAllRunningTasks(): number {
+    let killed = 0;
+    for (const entry of this.mcpSessions.values()) {
+      killed += killAllSessionTasks(entry.tasksByStep);
+    }
+    return killed;
   }
 
   async callTool(

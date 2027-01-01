@@ -40,6 +40,9 @@ object TraceDrawerBridge {
     @Volatile
     var onDrawerVisibilityChanged: ((Boolean) -> Unit)? = null
 
+    @Volatile
+    var onEmergencyKill: (((String) -> Unit) -> Unit)? = null
+
     fun update(streamState: StreamUiState, anchor: ViewportAnchor?, streamingBaselineCallId: Long) {
         _snapshot.value = TraceDrawerSnapshot(
             streamState = streamState,
@@ -210,6 +213,9 @@ class TraceDrawerActivity : Activity() {
             onToggleCall = { id ->
                 expandedCallId = if (expandedCallId == id) null else id
                 rebuildDrawer()
+            },
+            onEmergencyKill = TraceDrawerBridge.onEmergencyKill?.let { handler ->
+                { handler { } }
             },
         ).apply {
             isClickable = true

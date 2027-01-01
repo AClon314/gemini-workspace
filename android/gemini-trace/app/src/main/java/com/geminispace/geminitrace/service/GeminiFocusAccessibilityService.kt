@@ -114,7 +114,13 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         configStore = ConfigStore(this)
         I18n.init(this, configStore.load().language)
         streamClient = ActivityStreamClient(serviceScope)
-        overlayController = OverlayController(context = this)
+        overlayController = OverlayController(
+            context = this,
+            onEmergencyKill = { triggerEmergencyKill() },
+        )
+        com.geminispace.geminitrace.ui.TraceDrawerBridge.onEmergencyKill = { cb ->
+            triggerEmergencyKill(cb)
+        }
 
         _isServiceConnected.value = true
         instance = this
@@ -139,6 +145,16 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
                 maybeBindLiveCalls(uiState)
                 overlayController.render(uiState)
             }
+        }
+    }
+
+    fun triggerEmergencyKill(onDone: ((String) -> Unit)? = null) {
+        if (!::configStore.isInitialized || !::streamClient.isInitialized) return
+        val cfg = configStore.load()
+        streamClient.killAllRunning(cfg) { result ->
+            val msg = result.getOrElse { "急停失败: ${it.message ?: "unknown"}" }
+            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+            onDone?.invoke(msg)
         }
     }
 

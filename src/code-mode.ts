@@ -215,6 +215,18 @@ export class CodeModeManager {
     return this.snapshot(execution);
   }
 
+  cancelAllRunning(): number {
+    let cancelled = 0;
+    for (const execution of this.executions.values()) {
+      if (execution.status === "running") {
+        execution.controller.abort(new Error("Emergency stop requested by owner."));
+        for (const w of [...execution.waiters]) w();
+        cancelled += 1;
+      }
+    }
+    return cancelled;
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     for (const execution of this.executions.values()) {
