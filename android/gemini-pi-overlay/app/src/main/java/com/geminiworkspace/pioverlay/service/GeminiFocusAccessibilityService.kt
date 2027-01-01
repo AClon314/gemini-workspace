@@ -38,6 +38,7 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
     private var overlayManuallyDisabled = false
     private var notificationShadeOpen = false
     private var lastOrientation = Configuration.ORIENTATION_UNDEFINED
+    private var lastNightMode = Configuration.UI_MODE_NIGHT_UNDEFINED
     private val mainHandler = Handler(Looper.getMainLooper())
     private val rotationRefreshRunnable = Runnable {
         if (!::configStore.isInitialized || notificationShadeOpen || overlayManuallyDisabled) return@Runnable
@@ -173,6 +174,11 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
             overlayController.setVisible(shouldShow)
             if (shouldShow) {
                 overlayController.updateViewportAnchor(anchor)
+            } else {
+                // Activity may still be inflating after cold start / force-stop; re-check shortly
+                mainHandler.removeCallbacks(rotationRefreshRunnable)
+                mainHandler.postDelayed(rotationRefreshRunnable, 450L)
+                mainHandler.postDelayed(rotationRefreshRunnable, 1100L)
             }
             return
         }
@@ -184,6 +190,8 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
                 val clickedTitle = nodeTracker.tryExtractThreadClick(event.source)
                 if (clickedTitle != null) {
                     Log.d("GeminiPiOverlay", "Active thread switched via drawer click: $clickedTitle")
+                    mainHandler.removeCallbacks(rotationRefreshRunnable)
+                    mainHandler.postDelayed(rotationRefreshRunnable, 450L)
                 }
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
@@ -260,10 +268,18 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (!::configStore.isInitialized) return
-        if (newConfig.orientation != lastOrientation) {
+        val nightMode = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val orientationChanged = newConfig.orientation != lastOrientation
+        val themeChanged = nightMode != lastNightMode
+        if (orientationChanged || themeChanged) {
             lastOrientation = newConfig.orientation
+            lastNightMode = nightMode
             nodeTracker.clearCache()
-            overlayController.onOrientationChanged()
+            if (orientationChanged) {
+                overlayController.onOrientationChanged()
+            } else {
+                overlayController.onThemeChanged()
+            }
             mainHandler.removeCallbacks(rotationRefreshRunnable)
             mainHandler.postDelayed(rotationRefreshRunnable, 280L)
             mainHandler.postDelayed(rotationRefreshRunnable, 650L)

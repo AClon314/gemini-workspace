@@ -144,6 +144,12 @@ class OverlayController(
         }
     }
 
+    fun onThemeChanged() {
+        if (!attached) return
+        rebuildContent()
+        updateViewportAnchor(lastAnchor)
+    }
+
     fun setVisible(shouldShow: Boolean) {
         if (shouldShow == attached) return
         if (shouldShow) {

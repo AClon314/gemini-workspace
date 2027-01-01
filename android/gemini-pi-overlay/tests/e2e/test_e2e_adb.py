@@ -254,12 +254,12 @@ def test_ec02_dark_light_mode_toggle_stability(adb: AdbClient, overlay_package: 
     try:
         adb.set_night_mode(True)
         time.sleep(1.2)
-        dark_win = _overlay_win(adb, overlay_package)
+        dark_win = _wait_for_overlay_window(adb, overlay_package, timeout_s=4.0)
         assert dark_win is not None and dark_win.is_showing, f"Dark mode overlay missing: {dark_win}"
 
         adb.set_night_mode(False)
         time.sleep(1.2)
-        light_win = _overlay_win(adb, overlay_package)
+        light_win = _wait_for_overlay_window(adb, overlay_package, timeout_s=4.0)
         assert light_win is not None and light_win.is_showing, f"Light mode overlay missing: {light_win}"
     finally:
         adb.set_night_mode(False)
