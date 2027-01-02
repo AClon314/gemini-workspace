@@ -49,10 +49,25 @@ export interface ActivitySessionSummary {
   lastCallAt: string;
 }
 
+export interface TurnLifecycleState {
+  turnHash: string;
+  threadKey: string;
+  threadTitle: string;
+  promptPreview: string;
+  source: string;
+  status: "active" | "ended";
+  startedAt: string;
+  endedAt?: string;
+  reason?: string;
+  lastActivityAt: string;
+}
+
 export type ActivityEventType =
   | "call.started"
   | "call.finished"
   | "binding.updated"
+  | "turn.started"
+  | "turn.ended"
   | "agent.started"
   | "agent.updated"
   | "agent.finished";
@@ -64,6 +79,7 @@ export interface ActivityEvent {
   mcpSessionId?: string;
   call?: ActivityCallRecord;
   bindings?: TraceBinding[];
+  turn?: TurnLifecycleState;
   agent?: Record<string, unknown>;
 }
 
@@ -113,6 +129,8 @@ export class ActivityStore {
   private readonly storageRetentionDays: number;
   private readonly clientWindowDays: number;
   private readonly sessionLastFinishedAtMs = new Map<string, number>();
+  private activeTurn: TurnLifecycleState | null = null;
+  private activeTurnWatchdog: ReturnType<typeof setTimeout> | null = null;
   private nextEventId = 1;
   private insertCount = 0;
 
@@ -380,6 +398,7 @@ export class ActivityStore {
     if (!row) return undefined;
     const record = mapRow(row);
     this.sessionLastFinishedAtMs.set(record.mcpSessionId, nowMs);
+    this.touchActiveTurn(updatedAt);
     this.publish({
       type: "call.finished",
       mcpSessionId: record.mcpSessionId,
@@ -571,12 +590,110 @@ export class ActivityStore {
       });
     }
     if (saved.length > 0) {
+      this.touchActiveTurn(now);
       this.publish({
         type: "binding.updated",
         bindings: saved,
       });
     }
     return saved;
+  }
+
+  getActiveTurn(): TurnLifecycleState | null {
+    return this.activeTurn ? { ...this.activeTurn } : null;
+  }
+
+  startTurn(input: {
+    turnHash: string;
+    threadKey?: string;
+    threadTitle?: string;
+    promptPreview?: string;
+    source?: string;
+  }): TurnLifecycleState {
+    const turnHash = input.turnHash.trim().slice(0, 80);
+    const now = new Date().toISOString();
+    if (this.activeTurn && this.activeTurn.turnHash !== turnHash) {
+      this.endTurn({ turnHash: this.activeTurn.turnHash, reason: "superseded" });
+    }
+    const threadKey = (input.threadKey ?? "").trim().slice(0, 120) || turnHash;
+    const threadTitle = (input.threadTitle ?? "").trim().slice(0, 160) || threadKey;
+    const promptPreview = (input.promptPreview ?? "").trim().slice(0, 200);
+    const source = (input.source ?? "android").trim().slice(0, 32) || "android";
+
+    const isSame = this.activeTurn?.turnHash === turnHash;
+    this.activeTurn = {
+      turnHash,
+      threadKey,
+      threadTitle,
+      promptPreview: promptPreview || this.activeTurn?.promptPreview || "",
+      source,
+      status: "active",
+      startedAt: isSame && this.activeTurn ? this.activeTurn.startedAt : now,
+      lastActivityAt: now,
+    };
+    this.scheduleTurnWatchdog();
+    const snapshot = { ...this.activeTurn };
+    if (!isSame) {
+      this.publish({
+        type: "turn.started",
+        turn: snapshot,
+      });
+    }
+    return snapshot;
+  }
+
+  endTurn(input: { turnHash?: string; reason?: string; source?: string }): TurnLifecycleState | null {
+    const current = this.activeTurn;
+    const targetHash = input.turnHash?.trim().slice(0, 80);
+    if (!current) return null;
+    if (targetHash && current.turnHash !== targetHash) {
+      return null;
+    }
+    this.clearTurnWatchdog();
+    const now = new Date().toISOString();
+    const ended: TurnLifecycleState = {
+      ...current,
+      status: "ended",
+      endedAt: now,
+      lastActivityAt: now,
+      reason: (input.reason ?? "completed").trim().slice(0, 48) || "completed",
+    };
+    this.activeTurn = null;
+    this.publish({
+      type: "turn.ended",
+      turn: ended,
+    });
+    return ended;
+  }
+
+  private touchActiveTurn(nowIso: string): void {
+    if (!this.activeTurn) return;
+    this.activeTurn.lastActivityAt = nowIso;
+    this.scheduleTurnWatchdog();
+  }
+
+  private clearTurnWatchdog(): void {
+    if (this.activeTurnWatchdog) {
+      clearTimeout(this.activeTurnWatchdog);
+      this.activeTurnWatchdog = null;
+    }
+  }
+
+  private scheduleTurnWatchdog(idleMs = 45_000): void {
+    this.clearTurnWatchdog();
+    if (!this.activeTurn) return;
+    const watchedHash = this.activeTurn.turnHash;
+    this.activeTurnWatchdog = setTimeout(() => {
+      this.activeTurnWatchdog = null;
+      if (!this.activeTurn || this.activeTurn.turnHash !== watchedHash) return;
+      const hasRunning = this.listCalls({ limit: 30 }).some((c) => c.status === "running");
+      if (hasRunning) {
+        this.scheduleTurnWatchdog(idleMs);
+        return;
+      }
+      this.endTurn({ turnHash: watchedHash, reason: "server_idle_timeout" });
+    }, idleMs);
+    this.activeTurnWatchdog.unref();
   }
 
   listThreads(options: { windowDays?: number; includeAll?: boolean } = {}): ThreadTraceSummary[] {

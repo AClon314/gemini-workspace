@@ -39,6 +39,10 @@ data class ViewportAnchor(
     val domSubagentCount: Int = 0,
     val anchorMode: AnchorMode,
     val isStreaming: Boolean,
+    /** True when Gemini's own Stop button is visible in the accessibility tree (not merely a running MCP call). */
+    val domStreaming: Boolean = false,
+    /** True when the user is viewing the bottom/active streaming turn (false when scrolled up into history). */
+    val isViewingActiveTurn: Boolean = true,
     val isFlinging: Boolean,
     val debugInfo: String,
 )
@@ -124,9 +128,13 @@ class GeminiNodeTracker {
         val list = cachedChatList
         if (list != null && list.refresh()) {
             // If cachedStreaming was true, verify the Stop button is still visible (or a tool call is running)
-            // so live trace never lingers after Gemini finishes, nor vanishes when user types in composer.
+            // and check whether the user scrolled up away from the bottom active turn.
             if (cachedStreaming && !hasRunningToolCall && root != null && !detectStreaming(root)) {
                 cachedStreaming = false
+                return refreshFromRoot(root, pkg, isFlinging = isFlinging, forceScan = true, hasRunningToolCall = hasRunningToolCall)
+            }
+            if (cachedStreaming && canScrollForward(list)) {
+                // User scrolled up into historical turns — do a full scan so live canvas hides immediately
                 return refreshFromRoot(root, pkg, isFlinging = isFlinging, forceScan = true, hasRunningToolCall = hasRunningToolCall)
             }
             val listRect = Rect().also { list.getBoundsInScreen(it) }
@@ -309,7 +317,8 @@ class GeminiNodeTracker {
 
         val header = findFirstById(root, ID_CHAT_HEADER)
         val footer = findFirstById(root, ID_CHAT_FOOTER)
-        val isStreaming = detectStreaming(root) || hasRunningToolCall
+        val domStreaming = detectStreaming(root)
+        val isStreaming = domStreaming || hasRunningToolCall
 
         cachedChatList = chatList ?: chatFragment
         cachedHeader = header
@@ -344,8 +353,11 @@ class GeminiNodeTracker {
             }
         }
 
-        // 1. While actively streaming/thinking: render Pi Live Console in the whitespace below the active turn
-        if (isStreaming) {
+        val viewingActiveTurn = isViewingActiveStreamingTurn(chatList, root, contentTurn, agentCard, safeVp)
+
+        // 1. While actively streaming/thinking AND viewing the latest turn (not scrolled up into history):
+        // render Pi Live Console in the whitespace below the active turn.
+        if (isStreaming && viewingActiveTurn) {
             val activeTurn = contentTurn ?: agentCard
             if (activeTurn != null) {
                 val aRect = Rect().also { activeTurn.getBoundsInScreen(it) }
@@ -370,6 +382,8 @@ class GeminiNodeTracker {
                         domSubagentCount = cachedDomSubagentCount,
                         anchorMode = AnchorMode.STREAMING_CANVAS,
                         isStreaming = true,
+                        domStreaming = domStreaming,
+                        isViewingActiveTurn = true,
                         isFlinging = isFlinging,
                         debugInfo = formatDebug(pkg, AnchorMode.STREAMING_CANVAS, safeVp, canvas, cached = false),
                     )
@@ -397,14 +411,15 @@ class GeminiNodeTracker {
                     domSubagentCount = cachedDomSubagentCount,
                     anchorMode = AnchorMode.AGENT_CARD_HEADER,
                     isStreaming = true,
+                    domStreaming = domStreaming,
+                    isViewingActiveTurn = true,
                     isFlinging = isFlinging,
                     debugInfo = formatDebug(pkg, AnchorMode.AGENT_CARD_HEADER, safeVp, aRect, cached = false),
                 )
             }
         }
 
-        // 2. Idle / completed turn: always keep history pill docked cleanly in the top-right
-        // (never follow the 👍 👎 Share Copy action bar at the bottom of answers).
+        // 2. Idle / completed turn / scrolled up into history: keep history pill docked cleanly in top-right
         cachedAnchorNode = null
         cachedAnchorMode = AnchorMode.VIEWPORT_TOP_DOCK
         return ViewportAnchor(
@@ -424,6 +439,8 @@ class GeminiNodeTracker {
             domSubagentCount = cachedDomSubagentCount,
             anchorMode = AnchorMode.VIEWPORT_TOP_DOCK,
             isStreaming = isStreaming,
+            domStreaming = domStreaming,
+            isViewingActiveTurn = viewingActiveTurn,
             isFlinging = isFlinging,
             debugInfo = formatDebug(pkg, AnchorMode.VIEWPORT_TOP_DOCK, safeVp, topBarSlot, cached = false),
         )
@@ -450,6 +467,51 @@ class GeminiNodeTracker {
         if (!stopBtn.isVisibleToUser) return false
         val r = Rect().also { stopBtn.getBoundsInScreen(it) }
         return !r.isEmpty
+    }
+
+    private fun canScrollForward(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        return try {
+            node.actionList?.any {
+                it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD.id
+            } == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Returns true only when the user is currently looking at the live/latest streaming turn
+     * rather than scrolled up into historical Q&A turns.
+     */
+    private fun isViewingActiveStreamingTurn(
+        chatList: AccessibilityNodeInfo?,
+        root: AccessibilityNodeInfo,
+        contentTurn: AccessibilityNodeInfo?,
+        agentCard: AccessibilityNodeInfo?,
+        safeVp: Rect,
+    ): Boolean {
+        // If Gemini's live thinking/agent card is directly visible, we are on the active turn.
+        if (agentCard != null) return true
+        // If the chat RecyclerView can still scroll down toward newer messages, user scrolled up into history.
+        if (canScrollForward(chatList)) return false
+        // If the bottom-most visible content turn already has a completed 👍/👎/Copy action bar below it,
+        // it is a finished historical turn, not an actively generating turn.
+        if (contentTurn != null) {
+            val cRect = Rect().also { contentTurn.getBoundsInScreen(it) }
+            val actionBars = root.findAccessibilityNodeInfosByViewId(ID_ACTIONS_SECTION)
+            if (!actionBars.isNullOrEmpty()) {
+                val hasCompletedBarForTurn = actionBars.any { bar ->
+                    if (!bar.isVisibleToUser) return@any false
+                    val bRect = Rect().also { bar.getBoundsInScreen(it) }
+                    !bRect.isEmpty &&
+                        bRect.top >= cRect.bottom - 120 &&
+                        bRect.top <= safeVp.bottom
+                }
+                if (hasCompletedBarForTurn) return false
+            }
+        }
+        return true
     }
 
     private fun findFirstById(root: AccessibilityNodeInfo, viewId: String): AccessibilityNodeInfo? {

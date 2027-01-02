@@ -215,6 +215,44 @@ class ActivityStreamClient(
         }
     }
 
+    fun reportTurnLifecycle(
+        config: GeminiTraceConfig,
+        event: String,
+        turnHash: String,
+        threadKey: String? = null,
+        threadTitle: String? = null,
+        promptPreview: String? = null,
+        reason: String? = null,
+    ) {
+        val baseUrl = config.normalizedServerUrl
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val token = resolveBearerTokenSync(config)
+                val payload = JSONObject().apply {
+                    put("event", event)
+                    put("turnHash", turnHash)
+                    if (!threadKey.isNullOrBlank()) put("threadKey", threadKey)
+                    if (!threadTitle.isNullOrBlank()) put("threadTitle", threadTitle)
+                    if (!promptPreview.isNullOrBlank()) put("promptPreview", promptPreview)
+                    if (!reason.isNullOrBlank()) put("reason", reason)
+                    put("source", "android")
+                }.toString()
+                val conn = SmartHttp.openConnection("$baseUrl/web/api/turn", config.allowInsecureHttp).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 6_000
+                    readTimeout = 6_000
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                stream?.use { it.readBytes() }
+            }
+        }
+    }
+
     fun killAllRunning(
         config: GeminiTraceConfig,
         onResult: ((Result<String>) -> Unit)? = null,

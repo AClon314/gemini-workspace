@@ -503,7 +503,7 @@ class OverlayController(
         val canvasRect = anchor.liveCanvasRect
         val hasRunningCall = lastState.calls.any { it.status == CallStatus.RUNNING }
         val isLive = anchor.isStreaming || hasRunningCall
-        if (!isLive || !hasCurrentTurnCalls(anchor) || canvasRect == null || drawerActivityOpen) {
+        if (!isLive || !anchor.isViewingActiveTurn || !hasCurrentTurnCalls(anchor) || canvasRect == null || drawerActivityOpen) {
             detachLiveCanvas(animate = !drawerActivityOpen)
             return
         }

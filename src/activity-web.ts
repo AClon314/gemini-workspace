@@ -137,7 +137,7 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     res.redirect(303, `${SPACE_WEB_PATH}/`);
   });
 
-  router.options(["/api/calls", "/api/events", "/api/bindings", "/api/kill-all", "/api/mcp/inspect", "/api/devices", "/api/devices/revoke", "/api/devices/pair-code", "/api/prune", "/api/auth/challenge", "/api/auth/verify", "/api/auth/pair"], (req, res) => {
+  router.options(["/api/calls", "/api/events", "/api/bindings", "/api/turn", "/api/kill-all", "/api/mcp/inspect", "/api/devices", "/api/devices/revoke", "/api/devices/pair-code", "/api/prune", "/api/auth/challenge", "/api/auth/verify", "/api/auth/pair"], (req, res) => {
     if (!checkApiOrigin(req, res)) return;
     res.status(204).end();
   });
@@ -307,6 +307,45 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
       bound: saved.length,
       threads: activity.listThreads(),
     });
+  });
+
+  router.post("/api/turn", (req, res) => {
+    if (!checkApiOrigin(req, res)) return;
+    if (!checkApiAuth(req, res)) return;
+
+    const body = req.body as {
+      event?: unknown;
+      turnHash?: unknown;
+      threadKey?: unknown;
+      threadTitle?: unknown;
+      promptPreview?: unknown;
+      reason?: unknown;
+      source?: unknown;
+    } | undefined;
+
+    const event = typeof body?.event === "string" ? body.event.trim().toLowerCase() : "";
+    const turnHash = typeof body?.turnHash === "string" ? body.turnHash.trim() : "";
+    const threadKey = typeof body?.threadKey === "string" ? body.threadKey.trim() : undefined;
+    const threadTitle = typeof body?.threadTitle === "string" ? body.threadTitle.trim() : undefined;
+    const promptPreview = typeof body?.promptPreview === "string" ? body.promptPreview.trim() : undefined;
+    const reason = typeof body?.reason === "string" ? body.reason.trim() : undefined;
+    const source = typeof body?.source === "string" ? body.source.trim() : "android";
+
+    if (event === "start") {
+      if (!turnHash) {
+        res.status(400).json({ error: "Provide turnHash for turn start." });
+        return;
+      }
+      const turn = activity.startTurn({ turnHash, threadKey, threadTitle, promptPreview, source });
+      res.json({ ok: true, turn, activeTurn: activity.getActiveTurn() });
+      return;
+    }
+    if (event === "end") {
+      const turn = activity.endTurn({ turnHash: turnHash || undefined, reason, source });
+      res.json({ ok: true, ended: Boolean(turn), turn, activeTurn: activity.getActiveTurn() });
+      return;
+    }
+    res.status(400).json({ error: "event must be 'start' or 'end'." });
   });
 
   router.post("/api/kill-all", (req, res) => {
