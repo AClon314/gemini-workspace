@@ -17,9 +17,9 @@ import android.view.accessibility.AccessibilityWindowInfo
 import com.geminispace.geminitrace.data.ActivityStreamClient
 import com.geminispace.geminitrace.data.CallStatus
 import com.geminispace.geminitrace.data.ConfigStore
+import com.geminispace.geminitrace.data.GeminiTraceConfig
 import com.geminispace.geminitrace.data.I18n
 import com.geminispace.geminitrace.data.StreamUiState
-import com.geminispace.geminitrace.data.TraceBinding
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 class GeminiFocusAccessibilityService : AccessibilityService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var configStore: ConfigStore
+    private var cachedConfig: GeminiTraceConfig = GeminiTraceConfig()
     private lateinit var streamClient: ActivityStreamClient
     private lateinit var overlayController: OverlayController
     private val nodeTracker = GeminiNodeTracker()
@@ -51,7 +52,7 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val rotationRefreshRunnable = Runnable {
         if (!::configStore.isInitialized || notificationShadeOpen || overlayManuallyDisabled) return@Runnable
-        val cfg = configStore.load()
+        val cfg = cachedConfig
         val root = rootInActiveWindow
         val pkg = root?.packageName?.toString() ?: _foregroundPackage.value
         if (pkg == "com.android.systemui") {
@@ -65,14 +66,8 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
                 geminiRoot,
                 pkg ?: GOOGLE_APP_PACKAGE,
                 forceScan = true,
-                hasRunningToolCall = hasRunningToolCall(),
             )
-            _lastNodeDebug.value = anchor.debugInfo
-            val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen
-            overlayController.setVisible(shouldShow)
-            if (shouldShow) {
-                overlayController.updateViewportAnchor(anchor)
-            }
+            onAnchorUpdated(anchor, cfg)
         }
     }
 
@@ -119,44 +114,45 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         val startedAtMs: Long,
     )
 
-    private var lastAnchor: ViewportAnchor? = null
-    private var streamingBaselineMaxCallId: Long = 0L
-    private var wasStreaming: Boolean = false
-    private var activeTurn: ActiveTurnSession? = null
-    private var isInBackgroundOrLocked: Boolean = false
-    private var pendingBackgroundEndReason: String = "left_gemini"
-    private val submittedCallBindings = HashSet<Long>()
-
-    private val foregroundEndDebounceRunnable = Runnable {
-        val current = activeTurn ?: return@Runnable
-        if (isInBackgroundOrLocked) return@Runnable
-        if (hasRunningToolCall()) return@Runnable
-        val anchor = lastAnchor
-        if (anchor != null && anchor.isGeminiChatScreen && !anchor.domStreaming) {
-            endActiveTurn("completed")
-        }
+    private sealed interface TurnPhase {
+        data object Idle : TurnPhase
+        data class Active(val session: ActiveTurnSession) : TurnPhase
+        data class Ending(
+            val session: ActiveTurnSession,
+            val reason: String,
+            val deadlineMs: Long,
+        ) : TurnPhase
     }
 
-    private val backgroundEndGraceRunnable = Runnable {
-        if (activeTurn == null) return@Runnable
-        if (!isInBackgroundOrLocked) return@Runnable
-        if (hasRunningToolCall()) {
-            // Still executing a tool in the background; re-check after it completes
+    private var lastAnchor: ViewportAnchor? = null
+    private var turnPhase: TurnPhase = TurnPhase.Idle
+    private var isInBackgroundOrLocked: Boolean = false
+
+    private val currentSession: ActiveTurnSession?
+        get() = when (val p = turnPhase) {
+            is TurnPhase.Idle -> null
+            is TurnPhase.Active -> p.session
+            is TurnPhase.Ending -> p.session
+        }
+
+    private val pendingEndRunnable = Runnable {
+        val ending = turnPhase as? TurnPhase.Ending ?: return@Runnable
+        if (hasRunningToolCall()) return@Runnable
+        if (!isInBackgroundOrLocked && lastAnchor?.isGeminiChatScreen == true && lastAnchor?.domStreaming == true) {
+            turnPhase = TurnPhase.Active(ending.session)
             return@Runnable
         }
-        endActiveTurn(pendingBackgroundEndReason)
+        endActiveTurn(ending.reason)
     }
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> {
-                    onEnterBackgroundOrLock("screen_off")
-                }
+                Intent.ACTION_SCREEN_OFF -> onEnterBackgroundOrLock("screen_off")
                 Intent.ACTION_USER_PRESENT -> {
                     if (isCandidateGeminiPackage(_foregroundPackage.value)) {
                         isInBackgroundOrLocked = false
-                        mainHandler.removeCallbacks(backgroundEndGraceRunnable)
+                        mainHandler.removeCallbacks(pendingEndRunnable)
                         mainHandler.removeCallbacks(rotationRefreshRunnable)
                         mainHandler.postDelayed(rotationRefreshRunnable, 220L)
                     }
@@ -194,31 +190,28 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         serviceScope.launch {
             streamClient.state.collect { uiState ->
                 val runningNow = uiState.calls.any { it.status == CallStatus.RUNNING }
-                if (runningNow && lastAnchor?.isGeminiChatScreen == true && lastAnchor?.isStreaming != true && !overlayManuallyDisabled) {
+                if (runningNow && lastAnchor?.isGeminiChatScreen == true && lastAnchor?.domStreaming != true && !overlayManuallyDisabled) {
                     val pkg = lastAnchor?.packageName ?: GOOGLE_APP_PACKAGE
                     val root = findGeminiRootWindow(pkg)
                     if (root != null) {
-                        val refreshed = nodeTracker.refreshFromRoot(
-                            root,
-                            pkg,
-                            forceScan = true,
-                            hasRunningToolCall = true,
-                        )
-                        onAnchorUpdated(refreshed, configStore.load())
+                        val refreshed = nodeTracker.refreshFromRoot(root, pkg, forceScan = true)
+                        onAnchorUpdated(refreshed, cachedConfig)
                     }
                 }
-                if (activeTurn != null) {
+                val session = currentSession
+                if (session != null) {
                     if (runningNow) {
-                        mainHandler.removeCallbacks(foregroundEndDebounceRunnable)
-                        mainHandler.removeCallbacks(backgroundEndGraceRunnable)
+                        mainHandler.removeCallbacks(pendingEndRunnable)
+                        if (turnPhase is TurnPhase.Ending) {
+                            turnPhase = TurnPhase.Active(session)
+                        }
                     } else if (isInBackgroundOrLocked) {
-                        // All background tool calls finished — close turn cleanly after short grace window
-                        scheduleBackgroundTurnEnd(pendingBackgroundEndReason, delayMs = 12_000L)
+                        val reason = (turnPhase as? TurnPhase.Ending)?.reason ?: "left_gemini"
+                        scheduleTurnEnd(session, reason, delayMs = 12_000L)
                     } else if (lastAnchor?.isGeminiChatScreen == true && lastAnchor?.domStreaming != true) {
-                        scheduleForegroundTurnEnd()
+                        scheduleTurnEnd(session, "completed", delayMs = 450L)
                     }
                 }
-                maybeBindLiveCalls(uiState)
                 overlayController.render(uiState)
             }
         }
@@ -226,8 +219,7 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
 
     fun triggerEmergencyKill(onDone: ((String) -> Unit)? = null) {
         if (!::configStore.isInitialized || !::streamClient.isInitialized) return
-        val cfg = configStore.load()
-        streamClient.killAllRunning(cfg) { result ->
+        streamClient.killAllRunning(cachedConfig) { result ->
             val msg = result.getOrElse { "急停失败: ${it.message ?: "unknown"}" }
             android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
             onDone?.invoke(msg)
@@ -238,6 +230,7 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         if (!::configStore.isInitialized) return
         overlayManuallyDisabled = false
         val cfg = configStore.load()
+        cachedConfig = cfg
         I18n.init(this, cfg.language)
         if (::overlayController.isInitialized) {
             overlayController.setLiveRefreshIntervalMs(cfg.clampedLiveRefreshIntervalMs)
@@ -299,12 +292,12 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
             notificationShadeOpen = false
         }
 
-        val cfg = configStore.load()
+        val cfg = cachedConfig
         val isCandidate = isCandidateGeminiPackage(pkg)
 
         // Gemini posts a completion notification when a response finishes in the background or while locked.
         if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
-            if (isCandidate && activeTurn != null && !hasRunningToolCall()) {
+            if (isCandidate && currentSession != null && !hasRunningToolCall()) {
                 handleGeminiNotification(event)
             }
             return
@@ -341,10 +334,10 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
             }
 
             isInBackgroundOrLocked = false
-            mainHandler.removeCallbacks(backgroundEndGraceRunnable)
+            mainHandler.removeCallbacks(pendingEndRunnable)
 
             val root = findGeminiRootWindow(pkg) ?: rootInActiveWindow
-            val anchor = nodeTracker.refreshFromRoot(root, pkg, forceScan = true, hasRunningToolCall = hasRunningToolCall())
+            val anchor = nodeTracker.refreshFromRoot(root, pkg, forceScan = true)
             onAnchorUpdated(anchor, cfg)
             val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen
             // App-switch transitions animate Gemini's window bounds; always re-scan after transition settles
@@ -376,61 +369,56 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
                     return
                 }
                 val root = findGeminiRootWindow(pkg) ?: return
-                val anchor = nodeTracker.onScrollEvent(root, pkg, hasRunningToolCall = hasRunningToolCall())
+                val anchor = nodeTracker.onScrollEvent(root, pkg)
                 onAnchorUpdated(anchor, cfg)
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                 val root = findGeminiRootWindow(pkg) ?: return
-                val anchor = nodeTracker.refreshFromRoot(root, pkg, forceScan = false, hasRunningToolCall = hasRunningToolCall())
+                val anchor = nodeTracker.refreshFromRoot(root, pkg, forceScan = false)
                 onAnchorUpdated(anchor, cfg)
             }
         }
     }
 
-    private fun onAnchorUpdated(anchor: ViewportAnchor, cfg: com.geminispace.geminitrace.data.GeminiTraceConfig) {
+    private fun onAnchorUpdated(anchor: ViewportAnchor, cfg: GeminiTraceConfig) {
         val runningNow = hasRunningToolCall()
-        val turnJustStarted = anchor.isStreaming && !wasStreaming
-        if (turnJustStarted) {
-            // Snapshot highest call ID before this turn starts so only calls triggered during this turn get bound & shown
-            streamingBaselineMaxCallId = streamClient.state.value.calls
-                .filter { it.status != CallStatus.RUNNING }
-                .maxOfOrNull { it.id } ?: 0L
-            overlayController.setStreamingBaselineCallId(streamingBaselineMaxCallId)
-        }
+        val isLive = anchor.domStreaming || runningNow
+        val existing = currentSession
 
         // Start or lock active turn metadata when streaming starts on the latest turn
-        if (anchor.isStreaming && anchor.isViewingActiveTurn) {
+        if (isLive && anchor.isViewingActiveTurn) {
             val turnHash = anchor.activeTurnHash
             val threadKey = anchor.activeThreadKey
             if (turnHash != null && threadKey != null) {
-                val cur = activeTurn
-                if (cur == null || (turnJustStarted && cur.turnHash != turnHash)) {
+                if (existing == null || (anchor.domStreaming && existing.turnHash != turnHash)) {
+                    val baseline = streamClient.state.value.calls
+                        .filter { it.status != CallStatus.RUNNING }
+                        .maxOfOrNull { it.id } ?: 0L
+                    overlayController.setStreamingBaselineCallId(baseline)
                     startActiveTurn(
                         turnHash = turnHash,
                         threadKey = threadKey,
                         threadTitle = anchor.activeThreadTitle ?: threadKey,
                         promptPreview = anchor.activePromptPreview ?: "",
-                        baselineMaxCallId = streamingBaselineMaxCallId,
+                        baselineMaxCallId = baseline,
                         cfg = cfg,
                     )
+                } else if (turnPhase is TurnPhase.Ending) {
+                    mainHandler.removeCallbacks(pendingEndRunnable)
+                    turnPhase = TurnPhase.Active(existing)
                 }
             }
-            mainHandler.removeCallbacks(foregroundEndDebounceRunnable)
-        } else if (activeTurn != null && anchor.isGeminiChatScreen && !anchor.domStreaming && !runningNow) {
+        } else if (existing != null && anchor.isGeminiChatScreen && !anchor.domStreaming && !runningNow) {
             // Gemini's Stop button disappeared and no tool call is running -> end turn promptly
-            scheduleForegroundTurnEnd()
+            scheduleTurnEnd(existing, "completed", delayMs = 450L)
         }
 
-        wasStreaming = anchor.isStreaming
         lastAnchor = anchor
         _lastNodeDebug.value = anchor.debugInfo
         val shouldShow = !cfg.onlyOverGemini || anchor.isGeminiChatScreen
         overlayController.setVisible(shouldShow)
         if (shouldShow) {
             overlayController.updateViewportAnchor(anchor)
-            if (anchor.isStreaming || activeTurn != null) {
-                maybeBindLiveCalls(streamClient.state.value)
-            }
         }
     }
 
@@ -440,14 +428,14 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         threadTitle: String,
         promptPreview: String,
         baselineMaxCallId: Long,
-        cfg: com.geminispace.geminitrace.data.GeminiTraceConfig,
+        cfg: GeminiTraceConfig,
     ) {
-        if (activeTurn != null && activeTurn?.turnHash != turnHash) {
+        val prev = currentSession
+        if (prev != null && prev.turnHash != turnHash) {
             endActiveTurn("superseded")
         }
-        mainHandler.removeCallbacks(foregroundEndDebounceRunnable)
-        mainHandler.removeCallbacks(backgroundEndGraceRunnable)
-        activeTurn = ActiveTurnSession(
+        mainHandler.removeCallbacks(pendingEndRunnable)
+        val session = ActiveTurnSession(
             turnHash = turnHash,
             threadKey = threadKey,
             threadTitle = threadTitle,
@@ -455,7 +443,8 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
             baselineMaxCallId = baselineMaxCallId,
             startedAtMs = SystemClock.uptimeMillis(),
         )
-        Log.d("GeminiTrace", "Turn started: thread='$threadTitle' turn=$turnHash baseline=$baselineMaxCallId")
+        turnPhase = TurnPhase.Active(session)
+        Log.d("GeminiTrace", "Turn started: thread='$threadTitle' turn=$turnHash sinceCallId=$baselineMaxCallId")
         streamClient.reportTurnLifecycle(
             config = cfg,
             event = "start",
@@ -463,19 +452,18 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
             threadKey = threadKey,
             threadTitle = threadTitle,
             promptPreview = promptPreview,
+            sinceCallId = baselineMaxCallId,
         )
     }
 
     private fun endActiveTurn(reason: String) {
-        mainHandler.removeCallbacks(foregroundEndDebounceRunnable)
-        mainHandler.removeCallbacks(backgroundEndGraceRunnable)
-        val ended = activeTurn ?: return
-        activeTurn = null
-        wasStreaming = false
+        mainHandler.removeCallbacks(pendingEndRunnable)
+        val ended = currentSession ?: return
+        turnPhase = TurnPhase.Idle
         Log.d("GeminiTrace", "Turn ended ($reason): thread='${ended.threadTitle}' turn=${ended.turnHash}")
-        if (::configStore.isInitialized && ::streamClient.isInitialized) {
+        if (::streamClient.isInitialized) {
             streamClient.reportTurnLifecycle(
-                config = configStore.load(),
+                config = cachedConfig,
                 event = "end",
                 turnHash = ended.turnHash,
                 threadKey = ended.threadKey,
@@ -486,25 +474,31 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun scheduleForegroundTurnEnd() {
-        mainHandler.removeCallbacks(foregroundEndDebounceRunnable)
-        mainHandler.postDelayed(foregroundEndDebounceRunnable, 450L)
+    private fun scheduleTurnEnd(session: ActiveTurnSession, reason: String, delayMs: Long) {
+        val deadline = SystemClock.uptimeMillis() + delayMs
+        turnPhase = TurnPhase.Ending(session, reason, deadline)
+        mainHandler.removeCallbacks(pendingEndRunnable)
+        mainHandler.postDelayed(pendingEndRunnable, delayMs)
     }
 
     private fun onEnterBackgroundOrLock(reason: String) {
         isInBackgroundOrLocked = true
-        pendingBackgroundEndReason = reason
-        if (activeTurn == null) return
-        mainHandler.removeCallbacks(foregroundEndDebounceRunnable)
-        if (!hasRunningToolCall()) {
-            scheduleBackgroundTurnEnd(reason, delayMs = 6_000L)
+        val session = currentSession ?: return
+        // Mark turn as draining on the server immediately so other devices / desktop chats are never mis-bound.
+        if (::streamClient.isInitialized) {
+            streamClient.reportTurnLifecycle(
+                config = cachedConfig,
+                event = "drain",
+                turnHash = session.turnHash,
+                reason = reason,
+            )
         }
-    }
-
-    private fun scheduleBackgroundTurnEnd(reason: String, delayMs: Long) {
-        pendingBackgroundEndReason = reason
-        mainHandler.removeCallbacks(backgroundEndGraceRunnable)
-        mainHandler.postDelayed(backgroundEndGraceRunnable, delayMs)
+        if (!hasRunningToolCall()) {
+            scheduleTurnEnd(session, reason, delayMs = 6_000L)
+        } else {
+            turnPhase = TurnPhase.Ending(session, reason, Long.MAX_VALUE)
+            mainHandler.removeCallbacks(pendingEndRunnable)
+        }
     }
 
     private fun handleGeminiNotification(event: AccessibilityEvent) {
@@ -519,7 +513,6 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
             notif?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.let { append(it).append(' ') }
             notif?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.let { append(it) }
         }.lowercase()
-        // Skip progress/thinking notifications if any
         if (combinedText.contains("thinking") ||
             combinedText.contains("generating") ||
             combinedText.contains("正在思考") ||
@@ -530,65 +523,6 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
         if (isInBackgroundOrLocked || lastAnchor?.domStreaming != true) {
             Log.d("GeminiTrace", "Gemini completion notification detected; ending active turn immediately")
             endActiveTurn("background_notification")
-        }
-    }
-
-    private fun maybeBindLiveCalls(uiState: StreamUiState) {
-        val lockedTurn = activeTurn
-        if (lockedTurn != null) {
-            val toBind = uiState.calls.filter { call ->
-                call.id > lockedTurn.baselineMaxCallId &&
-                    call.binding == null &&
-                    !submittedCallBindings.contains(call.id)
-            }.map { call ->
-                submittedCallBindings.add(call.id)
-                TraceBinding(
-                    callId = call.id,
-                    threadKey = lockedTurn.threadKey,
-                    threadTitle = lockedTurn.threadTitle,
-                    turnHash = lockedTurn.turnHash,
-                    promptPreview = lockedTurn.promptPreview,
-                    source = "android",
-                )
-            }
-            if (toBind.isNotEmpty()) {
-                Log.d("GeminiTrace", "Binding ${toBind.size} calls to locked thread='${lockedTurn.threadTitle}' turn=${lockedTurn.turnHash}")
-                streamClient.submitBindings(configStore.load(), toBind)
-            }
-            return
-        }
-
-        if (streamingBaselineMaxCallId == 0L && uiState.calls.isNotEmpty()) {
-            streamingBaselineMaxCallId = uiState.calls
-                .filter { it.status != CallStatus.RUNNING }
-                .maxOfOrNull { it.id } ?: 0L
-            overlayController.setStreamingBaselineCallId(streamingBaselineMaxCallId)
-        }
-        val anchor = lastAnchor ?: return
-        if (!anchor.isStreaming || !anchor.isViewingActiveTurn) return
-        val threadKey = anchor.activeThreadKey ?: return
-        val threadTitle = anchor.activeThreadTitle ?: threadKey
-        val turnHash = anchor.activeTurnHash ?: return
-        val promptPreview = anchor.activePromptPreview ?: ""
-
-        val toBind = uiState.calls.filter { call ->
-            call.id > streamingBaselineMaxCallId &&
-                call.binding == null &&
-                !submittedCallBindings.contains(call.id)
-        }.map { call ->
-            submittedCallBindings.add(call.id)
-            TraceBinding(
-                callId = call.id,
-                threadKey = threadKey,
-                threadTitle = threadTitle,
-                turnHash = turnHash,
-                promptPreview = promptPreview,
-                source = "android",
-            )
-        }
-        if (toBind.isNotEmpty()) {
-            Log.d("GeminiTrace", "Binding ${toBind.size} calls to thread='$threadTitle' turn=$turnHash")
-            streamClient.submitBindings(configStore.load(), toBind)
         }
     }
 
@@ -619,9 +553,8 @@ class GeminiFocusAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(rotationRefreshRunnable)
-        mainHandler.removeCallbacks(foregroundEndDebounceRunnable)
-        mainHandler.removeCallbacks(backgroundEndGraceRunnable)
-        if (activeTurn != null) {
+        mainHandler.removeCallbacks(pendingEndRunnable)
+        if (currentSession != null) {
             endActiveTurn("service_destroyed")
         }
         if (screenReceiverRegistered) {

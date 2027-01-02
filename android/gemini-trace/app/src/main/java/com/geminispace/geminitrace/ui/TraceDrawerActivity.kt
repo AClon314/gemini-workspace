@@ -16,9 +16,9 @@ import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.abs
-import com.geminispace.geminitrace.data.ActivityCallRecord
 import com.geminispace.geminitrace.data.SessionClusterer
 import com.geminispace.geminitrace.data.StreamUiState
+import com.geminispace.geminitrace.data.TurnMetrics
 import com.geminispace.geminitrace.service.ViewportAnchor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -194,7 +194,13 @@ class TraceDrawerActivity : Activity() {
             activeTurnHash = anchor?.activeTurnHash,
             activePromptPreview = anchor?.activePromptPreview,
             domSubagentCount = anchor?.domSubagentCount ?: 0,
-            turnToksPerSec = computeServerToksPerSec(state.calls, anchor, snap.streamingBaselineCallId),
+            turnToksPerSec = TurnMetrics.computeServerToksPerSec(
+                calls = state.calls,
+                turnHash = anchor?.activeTurnHash,
+                threadKey = anchor?.activeThreadKey,
+                isLiveTurn = anchor?.isStreaming == true,
+                baselineCallId = snap.streamingBaselineCallId,
+            ),
             turnIsStreaming = anchor?.isStreaming == true,
             showAllSessions = showAllSessions,
             expandedCallId = expandedCallId,
@@ -421,40 +427,6 @@ class TraceDrawerActivity : Activity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-
-    private fun computeServerToksPerSec(
-        calls: List<ActivityCallRecord>,
-        anchor: ViewportAnchor?,
-        streamingBaselineCallId: Long,
-    ): Double? {
-        val turnHash = anchor?.activeTurnHash
-        val turnCalls = calls.filter { call ->
-            (turnHash != null && call.binding?.turnHash == turnHash) ||
-                (anchor?.isStreaming == true && call.id > streamingBaselineCallId)
-        }
-        aggregateServerToksPerSec(turnCalls)?.let { return it }
-        val threadKey = anchor?.activeThreadKey ?: return null
-        val threadCalls = calls.filter { it.binding?.threadKey == threadKey }
-        return aggregateServerToksPerSec(threadCalls)
-    }
-
-    private fun aggregateServerToksPerSec(calls: List<ActivityCallRecord>): Double? {
-        val valid = calls.filter { it.toksPerSec != null && it.toksPerSec > 0.1 }
-        if (valid.isEmpty()) return null
-        var totalTokens = 0L
-        var totalGenMs = 0L
-        for (c in valid) {
-            val gm = c.genMs
-            if (gm != null && gm > 0L && c.argsTokens > 0) {
-                totalTokens += c.argsTokens
-                totalGenMs += gm
-            }
-        }
-        if (totalTokens > 0L && totalGenMs > 0L) {
-            return totalTokens.toDouble() / (totalGenMs.toDouble() / 1000.0)
-        }
-        return valid.first().toksPerSec
-    }
 
     private fun hasActiveTextSelection(view: View): Boolean {
         if (view is TextView && view.hasSelection()) return true

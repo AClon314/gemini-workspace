@@ -365,3 +365,56 @@ test("Activity web API enforces ECDSA device auth (DER & WebCrypto P1363), rejec
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("ActivityStore turn lifecycle supports retroactive catch-up bind, inline auto-bind, draining, and multi-device fail-unbound", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gemini-space-turn-lifecycle-"));
+  const store = new ActivityStore(dir, 50, 50);
+  try {
+    // 1. Call races ahead of turn.start -> retroactively claimed via sinceCallId
+    const preCall = store.startCall({ mcpSessionId: "s1", tool: "read_file", args: { Path: "/a" } });
+    assert.equal(preCall.binding, null);
+    const earlyCall = store.startCall({ mcpSessionId: "s1", tool: "edit_file", args: { Path: "/b" } });
+    assert.equal(earlyCall.binding, null);
+
+    const startedA = store.startTurn({
+      deviceKeyId: "devA",
+      turnHash: "t_alpha",
+      threadKey: "th_1",
+      threadTitle: "Thread 1",
+      promptPreview: "Fix bug",
+      sinceCallId: preCall.id,
+    });
+    assert.deepEqual(startedA.retroBoundCallIds, [earlyCall.id]);
+
+    // 2. Subsequent call auto-binds inline when devA is the sole active turn
+    const liveCall = store.startCall({ mcpSessionId: "s1", tool: "run_command", args: { CommandLine: "ls" } });
+    assert.equal(liveCall.binding?.turnHash, "t_alpha");
+
+    // 3. Second concurrent active device -> Fail-Unbound (never corrupts attribution)
+    store.startTurn({
+      deviceKeyId: "devB",
+      turnHash: "t_beta",
+      threadKey: "th_2",
+      threadTitle: "Thread 2",
+      promptPreview: "Other task",
+    });
+    const ambiguousCall = store.startCall({ mcpSessionId: "s2", tool: "batch_search", args: {} });
+    assert.equal(ambiguousCall.binding, null);
+
+    // 4. Draining devA immediately lets devB resume unambiguous inline auto-binding
+    store.drainTurn({ deviceKeyId: "devA", turnHash: "t_alpha", reason: "screen_off" });
+    const devBCall = store.startCall({ mcpSessionId: "s2", tool: "read_file", args: { Path: "/c" } });
+    assert.equal(devBCall.binding?.turnHash, "t_beta");
+
+    // 5. Stale endTurn with mismatched turnHash is ignored; matching turnHash ends cleanly
+    assert.equal(store.endTurn({ deviceKeyId: "devB", turnHash: "t_wrong" }), null);
+    assert.equal(store.getActiveTurn("devB")?.turnHash, "t_beta");
+    const endedB = store.endTurn({ deviceKeyId: "devB", turnHash: "t_beta", reason: "completed" });
+    assert.equal(endedB?.status, "ended");
+    assert.equal(store.endTurn({ deviceKeyId: "devA", turnHash: "t_alpha", reason: "screen_off" })?.status, "ended");
+    assert.equal(store.listActiveTurns().length, 0);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -242,9 +242,11 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
       ? Math.max(1, Math.min(150, Number.parseInt(req.query.limit.trim(), 10)))
       : 150;
     const windowOpts = { windowDays: parsedDays, includeAll };
+    const deviceKeyId = getAuthenticatedKeyId(req) ?? undefined;
     const payload = {
       activeSessions: activeMcpSessions(),
       latestEventId: activity.latestEventId(),
+      activeTurn: activity.getActiveTurn(deviceKeyId),
       retention: activity.getRetentionConfig(),
       sessions: activity.listSessions(windowOpts),
       threads: activity.listThreads(windowOpts),
@@ -273,6 +275,7 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
   router.post("/api/bindings", (req, res) => {
     if (!checkApiOrigin(req, res)) return;
     if (!checkApiAuth(req, res)) return;
+    res.setHeader("Deprecation", "true");
 
     const body = req.body as {
       bindings?: Array<{
@@ -313,6 +316,7 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     if (!checkApiOrigin(req, res)) return;
     if (!checkApiAuth(req, res)) return;
 
+    const deviceKeyId = getAuthenticatedKeyId(req) ?? "default";
     const body = req.body as {
       event?: unknown;
       turnHash?: unknown;
@@ -321,6 +325,8 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
       promptPreview?: unknown;
       reason?: unknown;
       source?: unknown;
+      sinceCallId?: unknown;
+      lookbackMs?: unknown;
     } | undefined;
 
     const event = typeof body?.event === "string" ? body.event.trim().toLowerCase() : "";
@@ -330,22 +336,43 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     const promptPreview = typeof body?.promptPreview === "string" ? body.promptPreview.trim() : undefined;
     const reason = typeof body?.reason === "string" ? body.reason.trim() : undefined;
     const source = typeof body?.source === "string" ? body.source.trim() : "android";
+    const sinceCallId = typeof body?.sinceCallId === "number" ? body.sinceCallId : undefined;
+    const lookbackMs = typeof body?.lookbackMs === "number" ? body.lookbackMs : undefined;
 
     if (event === "start") {
       if (!turnHash) {
         res.status(400).json({ error: "Provide turnHash for turn start." });
         return;
       }
-      const turn = activity.startTurn({ turnHash, threadKey, threadTitle, promptPreview, source });
-      res.json({ ok: true, turn, activeTurn: activity.getActiveTurn() });
+      const { turn, retroBoundCallIds } = activity.startTurn({
+        deviceKeyId,
+        turnHash,
+        threadKey,
+        threadTitle,
+        promptPreview,
+        source,
+        sinceCallId,
+        lookbackMs,
+      });
+      res.json({
+        ok: true,
+        turn,
+        retroBoundCallIds,
+        activeTurn: activity.getActiveTurn(deviceKeyId),
+      });
+      return;
+    }
+    if (event === "drain") {
+      const turn = activity.drainTurn({ deviceKeyId, turnHash: turnHash || undefined, reason });
+      res.json({ ok: true, drained: Boolean(turn), turn, activeTurn: activity.getActiveTurn(deviceKeyId) });
       return;
     }
     if (event === "end") {
-      const turn = activity.endTurn({ turnHash: turnHash || undefined, reason, source });
-      res.json({ ok: true, ended: Boolean(turn), turn, activeTurn: activity.getActiveTurn() });
+      const turn = activity.endTurn({ deviceKeyId, turnHash: turnHash || undefined, reason, source });
+      res.json({ ok: true, ended: Boolean(turn), turn, activeTurn: activity.getActiveTurn(deviceKeyId) });
       return;
     }
-    res.status(400).json({ error: "event must be 'start' or 'end'." });
+    res.status(400).json({ error: "event must be 'start', 'drain', or 'end'." });
   });
 
   router.post("/api/kill-all", (req, res) => {

@@ -50,12 +50,13 @@ export interface ActivitySessionSummary {
 }
 
 export interface TurnLifecycleState {
+  deviceKeyId: string;
   turnHash: string;
   threadKey: string;
   threadTitle: string;
   promptPreview: string;
   source: string;
-  status: "active" | "ended";
+  status: "active" | "draining" | "ended";
   startedAt: string;
   endedAt?: string;
   reason?: string;
@@ -122,6 +123,9 @@ export class ActivityStore {
   private readonly listCallsByTurnStmt: StatementSync;
   private readonly listCallsAllStmt: StatementSync;
   private readonly upsertBindingStmt: StatementSync;
+  private readonly insertBindingIfUnboundStmt: StatementSync;
+  private readonly listUnboundSinceIdStmt: StatementSync;
+  private readonly listUnboundSinceTimeStmt: StatementSync;
   private readonly listThreadsStmt: StatementSync;
   private readonly emitter = new EventEmitter();
   private readonly eventBuffer: ActivityEvent[] = [];
@@ -129,8 +133,8 @@ export class ActivityStore {
   private readonly storageRetentionDays: number;
   private readonly clientWindowDays: number;
   private readonly sessionLastFinishedAtMs = new Map<string, number>();
-  private activeTurn: TurnLifecycleState | null = null;
-  private activeTurnWatchdog: ReturnType<typeof setTimeout> | null = null;
+  private readonly activeTurns = new Map<string, TurnLifecycleState>();
+  private readonly activeTurnWatchdogs = new Map<string, ReturnType<typeof setTimeout>>();
   private nextEventId = 1;
   private insertCount = 0;
 
@@ -228,6 +232,27 @@ export class ActivityStore {
          prompt_preview = excluded.prompt_preview,
          source = excluded.source,
          bound_at = excluded.bound_at`,
+    );
+    this.insertBindingIfUnboundStmt = this.database.sqlite.prepare(
+      `insert or ignore into mcp_activity_bindings
+        (call_id, thread_key, thread_title, turn_hash, prompt_preview, source, bound_at)
+       values (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    this.listUnboundSinceIdStmt = this.database.sqlite.prepare(
+      `select c.id
+       from mcp_activity_calls c
+       left join mcp_activity_bindings b on b.call_id = c.id
+       where b.call_id is null and c.id > ? and c.created_at >= ?
+       order by c.id asc
+       limit 50`,
+    );
+    this.listUnboundSinceTimeStmt = this.database.sqlite.prepare(
+      `select c.id
+       from mcp_activity_calls c
+       left join mcp_activity_bindings b on b.call_id = c.id
+       where b.call_id is null and c.created_at >= ?
+       order by c.id asc
+       limit 50`,
     );
     this.listThreadsStmt = this.database.sqlite.prepare(
       `select
@@ -344,6 +369,32 @@ export class ActivityStore {
     const id = Number(info.lastInsertRowid);
     this.maybePrune();
 
+    // Auto-bind inline when there is a single unambiguous active (non-draining) turn.
+    // Fail-unbound when 0 or >1 devices have active turns to prevent cross-device corruption.
+    let autoBinding: TraceBinding | null = null;
+    const autoTurn = this.resolveUnambiguousAutoBindTurn();
+    if (autoTurn) {
+      this.insertBindingIfUnboundStmt.run(
+        id,
+        autoTurn.threadKey,
+        autoTurn.threadTitle,
+        autoTurn.turnHash,
+        autoTurn.promptPreview,
+        autoTurn.source,
+        now,
+      );
+      autoBinding = {
+        callId: id,
+        threadKey: autoTurn.threadKey,
+        threadTitle: autoTurn.threadTitle,
+        turnHash: autoTurn.turnHash,
+        promptPreview: autoTurn.promptPreview,
+        source: autoTurn.source,
+        boundAt: now,
+      };
+      this.touchActiveTurns(now);
+    }
+
     const record: ActivityCallRecord = {
       id,
       createdAt: now,
@@ -360,6 +411,7 @@ export class ActivityStore {
       argsTokens,
       genMs,
       toksPerSec,
+      binding: autoBinding,
     };
 
     this.publish({
@@ -398,7 +450,7 @@ export class ActivityStore {
     if (!row) return undefined;
     const record = mapRow(row);
     this.sessionLastFinishedAtMs.set(record.mcpSessionId, nowMs);
-    this.touchActiveTurn(updatedAt);
+    this.touchActiveTurns(updatedAt);
     this.publish({
       type: "call.finished",
       mcpSessionId: record.mcpSessionId,
@@ -590,7 +642,7 @@ export class ActivityStore {
       });
     }
     if (saved.length > 0) {
-      this.touchActiveTurn(now);
+      this.touchActiveTurns(now);
       this.publish({
         type: "binding.updated",
         bindings: saved,
@@ -599,66 +651,147 @@ export class ActivityStore {
     return saved;
   }
 
-  getActiveTurn(): TurnLifecycleState | null {
-    return this.activeTurn ? { ...this.activeTurn } : null;
+  getActiveTurn(deviceKeyId?: string): TurnLifecycleState | null {
+    if (deviceKeyId) {
+      const own = this.activeTurns.get(deviceKeyId);
+      if (own) return { ...own };
+    }
+    const sole = this.resolveUnambiguousAutoBindTurn();
+    if (sole) return { ...sole };
+    const first = this.activeTurns.values().next().value as TurnLifecycleState | undefined;
+    return first ? { ...first } : null;
+  }
+
+  listActiveTurns(): TurnLifecycleState[] {
+    return Array.from(this.activeTurns.values()).map((t) => ({ ...t }));
   }
 
   startTurn(input: {
+    deviceKeyId?: string;
     turnHash: string;
     threadKey?: string;
     threadTitle?: string;
     promptPreview?: string;
     source?: string;
-  }): TurnLifecycleState {
+    sinceCallId?: number;
+    lookbackMs?: number;
+  }): { turn: TurnLifecycleState; retroBoundCallIds: number[] } {
+    const deviceKeyId = (input.deviceKeyId ?? "").trim().slice(0, 64) || "default";
     const turnHash = input.turnHash.trim().slice(0, 80);
-    const now = new Date().toISOString();
-    if (this.activeTurn && this.activeTurn.turnHash !== turnHash) {
-      this.endTurn({ turnHash: this.activeTurn.turnHash, reason: "superseded" });
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const existing = this.activeTurns.get(deviceKeyId);
+    if (existing && existing.turnHash !== turnHash) {
+      this.endTurn({ deviceKeyId, turnHash: existing.turnHash, reason: "superseded" });
     }
     const threadKey = (input.threadKey ?? "").trim().slice(0, 120) || turnHash;
     const threadTitle = (input.threadTitle ?? "").trim().slice(0, 160) || threadKey;
     const promptPreview = (input.promptPreview ?? "").trim().slice(0, 200);
     const source = (input.source ?? "android").trim().slice(0, 32) || "android";
 
-    const isSame = this.activeTurn?.turnHash === turnHash;
-    this.activeTurn = {
+    const isSame = existing?.turnHash === turnHash;
+    const nextTurn: TurnLifecycleState = {
+      deviceKeyId,
       turnHash,
       threadKey,
       threadTitle,
-      promptPreview: promptPreview || this.activeTurn?.promptPreview || "",
+      promptPreview: promptPreview || existing?.promptPreview || "",
       source,
       status: "active",
-      startedAt: isSame && this.activeTurn ? this.activeTurn.startedAt : now,
+      startedAt: isSame && existing ? existing.startedAt : now,
       lastActivityAt: now,
     };
-    this.scheduleTurnWatchdog();
-    const snapshot = { ...this.activeTurn };
+    this.activeTurns.set(deviceKeyId, nextTurn);
+    this.scheduleTurnWatchdog(deviceKeyId);
+
+    const snapshot = { ...nextTurn };
     if (!isSame) {
       this.publish({
         type: "turn.started",
         turn: snapshot,
       });
     }
-    return snapshot;
+
+    // Retroactive catch-up bind: claim strictly unbound calls that raced ahead of turn.start
+    // only when this device is the sole active (non-draining) turn.
+    const retroBound: TraceBinding[] = [];
+    if (this.resolveUnambiguousAutoBindTurn()?.deviceKeyId === deviceKeyId) {
+      const sinceCallId = typeof input.sinceCallId === "number" && Number.isFinite(input.sinceCallId)
+        ? Math.floor(input.sinceCallId)
+        : 0;
+      const lookbackMs = typeof input.lookbackMs === "number" && Number.isFinite(input.lookbackMs)
+        ? Math.max(0, Math.min(30_000, Math.floor(input.lookbackMs)))
+        : 5_000;
+      const rows = sinceCallId > 0
+        ? (this.listUnboundSinceIdStmt.all(sinceCallId, new Date(nowMs - 60_000).toISOString()) as Array<{ id: number }>)
+        : lookbackMs > 0
+          ? (this.listUnboundSinceTimeStmt.all(new Date(nowMs - lookbackMs).toISOString()) as Array<{ id: number }>)
+          : [];
+
+      for (const r of rows) {
+        const callId = Number(r.id);
+        if (!Number.isInteger(callId) || callId <= 0) continue;
+        const res = this.insertBindingIfUnboundStmt.run(
+          callId,
+          threadKey,
+          threadTitle,
+          turnHash,
+          nextTurn.promptPreview,
+          source,
+          now,
+        );
+        if (Number(res.changes ?? 0) > 0) {
+          retroBound.push({
+            callId,
+            threadKey,
+            threadTitle,
+            turnHash,
+            promptPreview: nextTurn.promptPreview,
+            source,
+            boundAt: now,
+          });
+        }
+      }
+      if (retroBound.length > 0) {
+        this.publish({
+          type: "binding.updated",
+          bindings: retroBound,
+        });
+      }
+    }
+
+    return {
+      turn: snapshot,
+      retroBoundCallIds: retroBound.map((b) => b.callId),
+    };
   }
 
-  endTurn(input: { turnHash?: string; reason?: string; source?: string }): TurnLifecycleState | null {
-    const current = this.activeTurn;
-    const targetHash = input.turnHash?.trim().slice(0, 80);
-    if (!current) return null;
-    if (targetHash && current.turnHash !== targetHash) {
-      return null;
+  drainTurn(input: { deviceKeyId?: string; turnHash?: string; reason?: string }): TurnLifecycleState | null {
+    const target = this.findMatchingTurn(input.deviceKeyId, input.turnHash);
+    if (!target) return null;
+    const now = new Date().toISOString();
+    target.status = "draining";
+    target.lastActivityAt = now;
+    if (input.reason) {
+      target.reason = input.reason.trim().slice(0, 48);
     }
-    this.clearTurnWatchdog();
+    this.scheduleTurnWatchdog(target.deviceKeyId, 30_000);
+    return { ...target };
+  }
+
+  endTurn(input: { deviceKeyId?: string; turnHash?: string; reason?: string; source?: string }): TurnLifecycleState | null {
+    const target = this.findMatchingTurn(input.deviceKeyId, input.turnHash);
+    if (!target) return null;
+    this.clearTurnWatchdog(target.deviceKeyId);
     const now = new Date().toISOString();
     const ended: TurnLifecycleState = {
-      ...current,
+      ...target,
       status: "ended",
       endedAt: now,
       lastActivityAt: now,
       reason: (input.reason ?? "completed").trim().slice(0, 48) || "completed",
     };
-    this.activeTurn = null;
+    this.activeTurns.delete(target.deviceKeyId);
     this.publish({
       type: "turn.ended",
       turn: ended,
@@ -666,34 +799,69 @@ export class ActivityStore {
     return ended;
   }
 
-  private touchActiveTurn(nowIso: string): void {
-    if (!this.activeTurn) return;
-    this.activeTurn.lastActivityAt = nowIso;
-    this.scheduleTurnWatchdog();
+  private findMatchingTurn(deviceKeyId?: string, turnHash?: string): TurnLifecycleState | null {
+    const key = deviceKeyId?.trim();
+    const hash = turnHash?.trim().slice(0, 80);
+    if (key) {
+      const own = this.activeTurns.get(key);
+      if (!own) return null;
+      if (hash && own.turnHash !== hash) return null;
+      return own;
+    }
+    if (hash) {
+      for (const turn of this.activeTurns.values()) {
+        if (turn.turnHash === hash) return turn;
+      }
+      return null;
+    }
+    return this.activeTurns.size === 1
+      ? (this.activeTurns.values().next().value as TurnLifecycleState)
+      : null;
   }
 
-  private clearTurnWatchdog(): void {
-    if (this.activeTurnWatchdog) {
-      clearTimeout(this.activeTurnWatchdog);
-      this.activeTurnWatchdog = null;
+  private resolveUnambiguousAutoBindTurn(): TurnLifecycleState | null {
+    let sole: TurnLifecycleState | null = null;
+    for (const turn of this.activeTurns.values()) {
+      if (turn.status !== "active") continue;
+      if (sole !== null) return null; // >1 active devices -> fail unbound
+      sole = turn;
+    }
+    return sole;
+  }
+
+  private touchActiveTurns(nowIso: string): void {
+    for (const [deviceKeyId, turn] of this.activeTurns.entries()) {
+      turn.lastActivityAt = nowIso;
+      this.scheduleTurnWatchdog(deviceKeyId);
     }
   }
 
-  private scheduleTurnWatchdog(idleMs = 45_000): void {
-    this.clearTurnWatchdog();
-    if (!this.activeTurn) return;
-    const watchedHash = this.activeTurn.turnHash;
-    this.activeTurnWatchdog = setTimeout(() => {
-      this.activeTurnWatchdog = null;
-      if (!this.activeTurn || this.activeTurn.turnHash !== watchedHash) return;
+  private clearTurnWatchdog(deviceKeyId: string): void {
+    const timer = this.activeTurnWatchdogs.get(deviceKeyId);
+    if (timer) {
+      clearTimeout(timer);
+      this.activeTurnWatchdogs.delete(deviceKeyId);
+    }
+  }
+
+  private scheduleTurnWatchdog(deviceKeyId: string, idleMs = 45_000): void {
+    this.clearTurnWatchdog(deviceKeyId);
+    const current = this.activeTurns.get(deviceKeyId);
+    if (!current) return;
+    const watchedHash = current.turnHash;
+    const timer = setTimeout(() => {
+      this.activeTurnWatchdogs.delete(deviceKeyId);
+      const latest = this.activeTurns.get(deviceKeyId);
+      if (!latest || latest.turnHash !== watchedHash) return;
       const hasRunning = this.listCalls({ limit: 30 }).some((c) => c.status === "running");
       if (hasRunning) {
-        this.scheduleTurnWatchdog(idleMs);
+        this.scheduleTurnWatchdog(deviceKeyId, idleMs);
         return;
       }
-      this.endTurn({ turnHash: watchedHash, reason: "server_idle_timeout" });
+      this.endTurn({ deviceKeyId, turnHash: watchedHash, reason: "server_idle_timeout" });
     }, idleMs);
-    this.activeTurnWatchdog.unref();
+    timer.unref();
+    this.activeTurnWatchdogs.set(deviceKeyId, timer);
   }
 
   listThreads(options: { windowDays?: number; includeAll?: boolean } = {}): ThreadTraceSummary[] {

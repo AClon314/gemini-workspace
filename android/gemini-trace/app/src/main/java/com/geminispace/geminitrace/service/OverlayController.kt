@@ -15,7 +15,7 @@ import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ScrollView
-import com.geminispace.geminitrace.data.ActivityCallRecord
+import com.geminispace.geminitrace.data.TurnMetrics
 import com.geminispace.geminitrace.data.CallStatus
 import com.geminispace.geminitrace.data.GeminiTraceConfig
 import com.geminispace.geminitrace.data.SessionClusterer
@@ -99,36 +99,15 @@ class OverlayController(
     private var liveCanvasEntering = false
     private var liveCanvasExiting = false
 
-    private fun aggregateServerToksPerSec(calls: List<ActivityCallRecord>): Double? {
-        val valid = calls.filter { it.toksPerSec != null && it.toksPerSec > 0.1 }
-        if (valid.isEmpty()) return null
-        var totalTokens = 0L
-        var totalGenMs = 0L
-        for (c in valid) {
-            val gm = c.genMs
-            if (gm != null && gm > 0L && c.argsTokens > 0) {
-                totalTokens += c.argsTokens
-                totalGenMs += gm
-            }
-        }
-        if (totalTokens > 0L && totalGenMs > 0L) {
-            return totalTokens.toDouble() / (totalGenMs.toDouble() / 1000.0)
-        }
-        return valid.first().toksPerSec
-    }
-
     private fun currentTurnToksPerSec(allowThreadFallback: Boolean = true): Double? {
         val anchor = lastAnchor
-        val turnHash = anchor?.activeTurnHash
-        val turnCalls = lastState.calls.filter { call ->
-            (turnHash != null && call.binding?.turnHash == turnHash) ||
-                (anchor?.isStreaming == true && call.id > streamingBaselineCallId)
-        }
-        aggregateServerToksPerSec(turnCalls)?.let { return it }
-        if (!allowThreadFallback) return null
-        val threadKey = anchor?.activeThreadKey ?: return null
-        val threadCalls = lastState.calls.filter { it.binding?.threadKey == threadKey }
-        return aggregateServerToksPerSec(threadCalls)
+        return TurnMetrics.computeServerToksPerSec(
+            calls = lastState.calls,
+            turnHash = anchor?.activeTurnHash,
+            threadKey = if (allowThreadFallback) anchor?.activeThreadKey else null,
+            isLiveTurn = anchor?.isStreaming == true,
+            baselineCallId = streamingBaselineCallId,
+        )
     }
 
     private val flingSettleRunnable = Runnable {

@@ -223,6 +223,7 @@ class ActivityStreamClient(
         threadTitle: String? = null,
         promptPreview: String? = null,
         reason: String? = null,
+        sinceCallId: Long? = null,
     ) {
         val baseUrl = config.normalizedServerUrl
         scope.launch(Dispatchers.IO) {
@@ -235,6 +236,7 @@ class ActivityStreamClient(
                     if (!threadTitle.isNullOrBlank()) put("threadTitle", threadTitle)
                     if (!promptPreview.isNullOrBlank()) put("promptPreview", promptPreview)
                     if (!reason.isNullOrBlank()) put("reason", reason)
+                    if (sinceCallId != null && sinceCallId > 0L) put("sinceCallId", sinceCallId)
                     put("source", "android")
                 }.toString()
                 val conn = SmartHttp.openConnection("$baseUrl/web/api/turn", config.allowInsecureHttp).apply {

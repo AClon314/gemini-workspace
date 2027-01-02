@@ -114,7 +114,6 @@ class GeminiNodeTracker {
     fun onScrollEvent(
         root: AccessibilityNodeInfo?,
         pkg: String,
-        hasRunningToolCall: Boolean = false,
     ): ViewportAnchor {
         val now = SystemClock.uptimeMillis()
         if (now - lastScrollEventMs < 75L) {
@@ -127,60 +126,18 @@ class GeminiNodeTracker {
 
         val list = cachedChatList
         if (list != null && list.refresh()) {
-            // If cachedStreaming was true, verify the Stop button is still visible (or a tool call is running)
-            // and check whether the user scrolled up away from the bottom active turn.
-            if (cachedStreaming && !hasRunningToolCall && root != null && !detectStreaming(root)) {
+            // If cachedStreaming was true, verify Stop button is still visible and user hasn't scrolled into history.
+            if (cachedStreaming && root != null && !detectStreaming(root)) {
                 cachedStreaming = false
-                return refreshFromRoot(root, pkg, isFlinging = isFlinging, forceScan = true, hasRunningToolCall = hasRunningToolCall)
+                return refreshFromRoot(root, pkg, isFlinging = isFlinging, forceScan = true)
             }
-            if (cachedStreaming && canScrollForward(list)) {
-                // User scrolled up into historical turns — do a full scan so live canvas hides immediately
-                return refreshFromRoot(root, pkg, isFlinging = isFlinging, forceScan = true, hasRunningToolCall = hasRunningToolCall)
+            if (canScrollForward(list)) {
+                return refreshFromRoot(root, pkg, isFlinging = isFlinging, forceScan = true)
             }
-            val listRect = Rect().also { list.getBoundsInScreen(it) }
-            if (!listRect.isEmpty) {
-                val safeVp = computeSafeViewport(listRect, cachedHeader, cachedFooter, refreshBounds = true)
-                val anchor = cachedAnchorNode
-                val aRect = if (anchor != null && anchor.refresh()) {
-                    Rect().also { anchor.getBoundsInScreen(it) }.takeIf { !it.isEmpty }
-                } else {
-                    null
-                }
-                if (aRect != null) {
-                    val canvas = if (cachedAnchorMode == AnchorMode.STREAMING_CANVAS) {
-                        computeLiveCanvasRect(aRect, safeVp)
-                    } else {
-                        null
-                    }
-                    val effectiveMode = if (cachedAnchorMode == AnchorMode.STREAMING_CANVAS && canvas == null) {
-                        AnchorMode.AGENT_CARD_HEADER
-                    } else {
-                        cachedAnchorMode
-                    }
-                    return ViewportAnchor(
-                        packageName = pkg,
-                        isGeminiChatScreen = true,
-                        parentClassName = list.className?.toString(),
-                        safeViewportRect = safeVp,
-                        anchorRect = aRect,
-                        actionBarSlotRect = null,
-                        topBarSlotRect = cachedTopBarSlot,
-                        liveCanvasRect = canvas,
-                        activeThreadKey = activeThreadKey,
-                        activeThreadTitle = activeThreadTitle,
-                        activeTurnHash = cachedTurnHash,
-                        activePromptPreview = cachedPromptPreview,
-                        domSubagentCount = cachedDomSubagentCount,
-                        anchorMode = effectiveMode,
-                        isStreaming = cachedStreaming,
-                        isFlinging = isFlinging,
-                        debugInfo = formatDebug(pkg, effectiveMode, safeVp, canvas ?: aRect, cached = true),
-                    )
-                }
-            }
+            tryBuildCachedAnchor(list, pkg, isFlinging, requireAnchorRect = true)?.let { return it }
         }
 
-        return refreshFromRoot(root, pkg, isFlinging = isFlinging, forceScan = true, hasRunningToolCall = hasRunningToolCall)
+        return refreshFromRoot(root, pkg, isFlinging = isFlinging, forceScan = true)
     }
 
     fun refreshFromRoot(
@@ -188,7 +145,6 @@ class GeminiNodeTracker {
         pkg: String,
         isFlinging: Boolean = false,
         forceScan: Boolean = false,
-        hasRunningToolCall: Boolean = false,
     ): ViewportAnchor {
         if (root == null) {
             clearCache()
@@ -210,47 +166,12 @@ class GeminiNodeTracker {
 
         val now = SystemClock.uptimeMillis()
         if (!forceScan && now - lastFullScanMs < 140L && cachedChatList != null) {
-            if (cachedStreaming && !hasRunningToolCall && !detectStreaming(root)) {
+            if (cachedStreaming && !detectStreaming(root)) {
                 cachedStreaming = false
             } else {
                 val list = cachedChatList!!
-                if (list.refresh()) {
-                    val listRect = Rect().also { list.getBoundsInScreen(it) }
-                    if (!listRect.isEmpty) {
-                        val safeVp = computeSafeViewport(listRect, cachedHeader, cachedFooter, refreshBounds = true)
-                        val aRect = cachedAnchorNode?.takeIf { it.refresh() }?.let { n ->
-                            Rect().also { n.getBoundsInScreen(it) }.takeIf { !it.isEmpty }
-                        }
-                        val canvas = if (aRect != null && cachedAnchorMode == AnchorMode.STREAMING_CANVAS) {
-                            computeLiveCanvasRect(aRect, safeVp)
-                        } else {
-                            null
-                        }
-                        val effectiveMode = when {
-                            aRect == null -> AnchorMode.VIEWPORT_TOP_DOCK
-                            cachedAnchorMode == AnchorMode.STREAMING_CANVAS && canvas == null -> AnchorMode.AGENT_CARD_HEADER
-                            else -> cachedAnchorMode
-                        }
-                        return ViewportAnchor(
-                            packageName = pkg,
-                            isGeminiChatScreen = true,
-                            parentClassName = list.className?.toString(),
-                            safeViewportRect = safeVp,
-                            anchorRect = aRect,
-                            actionBarSlotRect = null,
-                            topBarSlotRect = cachedTopBarSlot,
-                            liveCanvasRect = canvas,
-                            activeThreadKey = activeThreadKey,
-                            activeThreadTitle = activeThreadTitle,
-                            activeTurnHash = cachedTurnHash,
-                            activePromptPreview = cachedPromptPreview,
-                            domSubagentCount = cachedDomSubagentCount,
-                            anchorMode = effectiveMode,
-                            isStreaming = cachedStreaming,
-                            isFlinging = isFlinging,
-                            debugInfo = formatDebug(pkg, effectiveMode, safeVp, canvas ?: aRect, cached = true),
-                        )
-                    }
+                if (list.refresh() && !canScrollForward(list)) {
+                    tryBuildCachedAnchor(list, pkg, isFlinging, requireAnchorRect = false)?.let { return it }
                 }
             }
         }
@@ -318,12 +239,12 @@ class GeminiNodeTracker {
         val header = findFirstById(root, ID_CHAT_HEADER)
         val footer = findFirstById(root, ID_CHAT_FOOTER)
         val domStreaming = detectStreaming(root)
-        val isStreaming = domStreaming || hasRunningToolCall
+        val isStreaming = domStreaming
 
         cachedChatList = chatList ?: chatFragment
         cachedHeader = header
         cachedFooter = footer
-        cachedStreaming = isStreaming
+        cachedStreaming = domStreaming
 
         val containerRect = Rect().also { (chatList ?: chatFragment ?: drawerNode)!!.getBoundsInScreen(it) }
         val safeVp = computeSafeViewport(containerRect, header, footer, refreshBounds = false)
@@ -354,40 +275,43 @@ class GeminiNodeTracker {
         }
 
         val viewingActiveTurn = isViewingActiveStreamingTurn(chatList, root, contentTurn, agentCard, safeVp)
+        val tailNode = contentTurn ?: agentCard
+        val tailCanvas = if (viewingActiveTurn && tailNode != null) {
+            val aRect = Rect().also { tailNode.getBoundsInScreen(it) }
+            computeLiveCanvasRect(aRect, safeVp)?.let { aRect to it }
+        } else {
+            null
+        }
 
         // 1. While actively streaming/thinking AND viewing the latest turn (not scrolled up into history):
         // render Pi Live Console in the whitespace below the active turn.
         if (isStreaming && viewingActiveTurn) {
-            val activeTurn = contentTurn ?: agentCard
-            if (activeTurn != null) {
-                val aRect = Rect().also { activeTurn.getBoundsInScreen(it) }
-                val canvas = computeLiveCanvasRect(aRect, safeVp)
-                if (canvas != null) {
-                    cachedAnchorNode = activeTurn
-                    cachedAnchorMode = AnchorMode.STREAMING_CANVAS
-                    return ViewportAnchor(
-                        packageName = pkg,
-                        isGeminiChatScreen = true,
-                        parentClassName = chatList?.className?.toString() ?: "ChatFragment",
-                        safeViewportRect = safeVp,
-                        anchorRect = aRect,
-                        actionBarSlotRect = null,
-                        topBarSlotRect = topBarSlot,
-                        liveCanvasRect = canvas,
-                        drawerRect = drawerRect,
-                        activeThreadKey = activeThreadKey,
-                        activeThreadTitle = activeThreadTitle,
-                        activeTurnHash = cachedTurnHash,
-                        activePromptPreview = cachedPromptPreview,
-                        domSubagentCount = cachedDomSubagentCount,
-                        anchorMode = AnchorMode.STREAMING_CANVAS,
-                        isStreaming = true,
-                        domStreaming = domStreaming,
-                        isViewingActiveTurn = true,
-                        isFlinging = isFlinging,
-                        debugInfo = formatDebug(pkg, AnchorMode.STREAMING_CANVAS, safeVp, canvas, cached = false),
-                    )
-                }
+            if (tailCanvas != null && tailNode != null) {
+                val (aRect, canvas) = tailCanvas
+                cachedAnchorNode = tailNode
+                cachedAnchorMode = AnchorMode.STREAMING_CANVAS
+                return ViewportAnchor(
+                    packageName = pkg,
+                    isGeminiChatScreen = true,
+                    parentClassName = chatList?.className?.toString() ?: "ChatFragment",
+                    safeViewportRect = safeVp,
+                    anchorRect = aRect,
+                    actionBarSlotRect = null,
+                    topBarSlotRect = topBarSlot,
+                    liveCanvasRect = canvas,
+                    drawerRect = drawerRect,
+                    activeThreadKey = activeThreadKey,
+                    activeThreadTitle = activeThreadTitle,
+                    activeTurnHash = cachedTurnHash,
+                    activePromptPreview = cachedPromptPreview,
+                    domSubagentCount = cachedDomSubagentCount,
+                    anchorMode = AnchorMode.STREAMING_CANVAS,
+                    isStreaming = true,
+                    domStreaming = domStreaming,
+                    isViewingActiveTurn = true,
+                    isFlinging = isFlinging,
+                    debugInfo = formatDebug(pkg, AnchorMode.STREAMING_CANVAS, safeVp, canvas, cached = false),
+                )
             }
             // If streaming text has filled down the screen (little whitespace left), dock cleanly on agent card header
             if (agentCard != null) {
@@ -420,17 +344,19 @@ class GeminiNodeTracker {
         }
 
         // 2. Idle / completed turn / scrolled up into history: keep history pill docked cleanly in top-right
-        cachedAnchorNode = null
+        // Still pass tailCanvas when viewingActiveTurn so OverlayController can keep live canvas steady
+        // if a slow MCP tool is still running briefly after the Stop button flickers.
+        cachedAnchorNode = if (tailCanvas != null) tailNode else null
         cachedAnchorMode = AnchorMode.VIEWPORT_TOP_DOCK
         return ViewportAnchor(
             packageName = pkg,
             isGeminiChatScreen = true,
             parentClassName = chatList?.className?.toString() ?: "ChatFragment",
             safeViewportRect = safeVp,
-            anchorRect = null,
+            anchorRect = tailCanvas?.first,
             actionBarSlotRect = null,
             topBarSlotRect = topBarSlot,
-            liveCanvasRect = null,
+            liveCanvasRect = tailCanvas?.second,
             drawerRect = drawerRect,
             activeThreadKey = activeThreadKey,
             activeThreadTitle = activeThreadTitle,
@@ -443,6 +369,48 @@ class GeminiNodeTracker {
             isViewingActiveTurn = viewingActiveTurn,
             isFlinging = isFlinging,
             debugInfo = formatDebug(pkg, AnchorMode.VIEWPORT_TOP_DOCK, safeVp, topBarSlot, cached = false),
+        )
+    }
+
+    private fun tryBuildCachedAnchor(
+        list: AccessibilityNodeInfo,
+        pkg: String,
+        isFlinging: Boolean,
+        requireAnchorRect: Boolean,
+    ): ViewportAnchor? {
+        val listRect = Rect().also { list.getBoundsInScreen(it) }
+        if (listRect.isEmpty) return null
+        val safeVp = computeSafeViewport(listRect, cachedHeader, cachedFooter, refreshBounds = true)
+        val aRect = cachedAnchorNode?.takeIf { it.refresh() }?.let { n ->
+            Rect().also { n.getBoundsInScreen(it) }.takeIf { !it.isEmpty }
+        }
+        if (requireAnchorRect && aRect == null) return null
+        val canvas = if (aRect != null) computeLiveCanvasRect(aRect, safeVp) else null
+        val effectiveMode = when {
+            aRect == null -> AnchorMode.VIEWPORT_TOP_DOCK
+            cachedAnchorMode == AnchorMode.STREAMING_CANVAS && canvas == null -> AnchorMode.AGENT_CARD_HEADER
+            else -> cachedAnchorMode
+        }
+        return ViewportAnchor(
+            packageName = pkg,
+            isGeminiChatScreen = true,
+            parentClassName = list.className?.toString(),
+            safeViewportRect = safeVp,
+            anchorRect = aRect,
+            actionBarSlotRect = null,
+            topBarSlotRect = cachedTopBarSlot,
+            liveCanvasRect = canvas,
+            activeThreadKey = activeThreadKey,
+            activeThreadTitle = activeThreadTitle,
+            activeTurnHash = cachedTurnHash,
+            activePromptPreview = cachedPromptPreview,
+            domSubagentCount = cachedDomSubagentCount,
+            anchorMode = effectiveMode,
+            isStreaming = cachedStreaming,
+            domStreaming = cachedStreaming,
+            isViewingActiveTurn = true,
+            isFlinging = isFlinging,
+            debugInfo = formatDebug(pkg, effectiveMode, safeVp, canvas ?: aRect, cached = true),
         )
     }
 

@@ -184,3 +184,45 @@ data class GeminiTraceConfig(
         const val MAX_LIVE_REFRESH_MS: Long = 5000L
     }
 }
+
+/**
+ * Shared server-side throughput (tok/s) aggregation used by both OverlayController and TraceDrawerActivity.
+ */
+object TurnMetrics {
+    fun computeServerToksPerSec(
+        calls: List<ActivityCallRecord>,
+        turnHash: String?,
+        threadKey: String?,
+        isLiveTurn: Boolean,
+        baselineCallId: Long,
+    ): Double? {
+        val turnCalls = calls.filter { call ->
+            (turnHash != null && call.binding?.turnHash == turnHash) ||
+                (isLiveTurn && call.binding == null && call.id > baselineCallId)
+        }
+        aggregateServerToksPerSec(turnCalls)?.let { return it }
+        if (threadKey != null) {
+            val threadCalls = calls.filter { it.binding?.threadKey == threadKey }
+            return aggregateServerToksPerSec(threadCalls)
+        }
+        return null
+    }
+
+    fun aggregateServerToksPerSec(calls: List<ActivityCallRecord>): Double? {
+        val valid = calls.filter { it.toksPerSec != null && it.toksPerSec > 0.1 }
+        if (valid.isEmpty()) return null
+        var totalTokens = 0L
+        var totalGenMs = 0L
+        for (c in valid) {
+            val gm = c.genMs
+            if (gm != null && gm > 0L && c.argsTokens > 0) {
+                totalTokens += c.argsTokens
+                totalGenMs += gm
+            }
+        }
+        if (totalTokens > 0L && totalGenMs > 0L) {
+            return totalTokens.toDouble() / (totalGenMs.toDouble() / 1000.0)
+        }
+        return valid.first().toksPerSec
+    }
+}
