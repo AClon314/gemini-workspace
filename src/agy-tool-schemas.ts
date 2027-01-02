@@ -5,32 +5,14 @@ export interface AgyFunctionDeclaration {
   parametersJsonSchema?: Record<string, unknown>;
 }
 
-const ARTIFACT_METADATA_PROPERTIES = {
-  RequestFeedback: {
-    type: "BOOLEAN",
-    description:
-      "Whether to request user feedback on this artifact if its contents are executable (e.g., a plan). The user is given a 'Proceed' button to execute it.",
-  },
-  Summary: {
-    type: "STRING",
-    description: "Detailed multi-line summary of the artifact's contents and purpose.",
-  },
-  UserFacing: {
-    type: "BOOLEAN",
-    description: "Whether this artifact should be presented to the user.",
-  },
-} as const;
-
-const ARTIFACT_METADATA_REQUIRED = ["Summary", "UserFacing", "RequestFeedback"] as const;
-
 /**
- * Verbatim built-in tool declarations extracted from `agy 1.5.25`.
+ * Built-in `agy`-style tool declarations (trimmed for MCP without IDE-only ArtifactMetadata).
  */
 export const AGY_BUILTIN_DECLARATIONS: readonly AgyFunctionDeclaration[] = [
   {
     name: "read_file",
     description:
-      "Read the contents of a text, image, pdf, or video file. Each read returns at most 800 lines or 46080 bytes.",
+      "Read text, image, pdf, or video file. Cap: 800 lines or 46080 bytes per call.",
     parameters: {
       type: "OBJECT",
       properties: {
@@ -59,33 +41,26 @@ export const AGY_BUILTIN_DECLARATIONS: readonly AgyFunctionDeclaration[] = [
   {
     name: "write_file",
     description:
-      "Create a new file with the given contents, or append to an existing file when Append is true. Parent directories are created automatically. Fails if the file already exists unless Overwrite or Append is true. When creating an artifact, always provide ArtifactMetadata. When creating non-artifact files, do not provide it.",
+      "Create a file or append when Append=true (creates parent dirs). Fails if file exists unless Overwrite or Append is true.",
     parameters: {
       type: "OBJECT",
       properties: {
         Append: {
           type: "BOOLEAN",
           description:
-            "Whether to append Content to the end of the file (creating the file if it does not exist). Cannot be combined with Overwrite=true.",
-        },
-        ArtifactMetadata: {
-          type: "OBJECT",
-          description:
-            "Metadata that defines artifact properties. ONLY provide when creating an artifact file in the artifact directory. Omit this field when creating non-artifact files.",
-          properties: ARTIFACT_METADATA_PROPERTIES,
-          required: [...ARTIFACT_METADATA_REQUIRED],
+            "Append Content to the end of the file (creating it if missing). Cannot combine with Overwrite=true.",
         },
         Content: {
           type: "STRING",
-          description: "The full contents to write to the file.",
+          description: "Full contents to write.",
         },
         Overwrite: {
           type: "BOOLEAN",
-          description: "Whether to overwrite an existing file, replacing its entire contents.",
+          description: "Overwrite an existing file, replacing its entire contents.",
         },
         Path: {
           type: "STRING",
-          description: "The absolute path of the file to create.",
+          description: "Absolute path of the file to write.",
           minLength: "1",
         },
       },
@@ -95,32 +70,24 @@ export const AGY_BUILTIN_DECLARATIONS: readonly AgyFunctionDeclaration[] = [
   {
     name: "edit_file",
     description:
-      "Use this tool to edit an existing file. Follow these rules:\n1. For one change, set Target and Replacement. To change several separate places in the same file, set Edits to a list of {Target, Replacement} pairs instead and make them all in one call.\n2. Target must exactly match existing file text, including whitespace. Replacement must be a complete drop-in replacement for the Target. No line numbers are needed.\n3. If a Target appears multiple times in the file, every occurrence is replaced. To change only one, include enough surrounding lines to make the Target unique.\n4. Every Target in Edits is located in the file as it is before the call, so edits must not overlap or build on each other; to change neighboring text, put it in one edit. If any edit fails, no edits are applied and every failing edit is reported.",
+      "Edit an existing file without line numbers. Pass Target+Replacement for one change, or Edits:[{Target,Replacement}] for non-overlapping pre-call changes (atomic: any failure applies none). Target must match exact text incl. whitespace; every occurrence is replaced unless made unique with surrounding lines.",
     parameters: {
       type: "OBJECT",
       properties: {
-        ArtifactMetadata: {
-          type: "OBJECT",
-          description:
-            "Metadata updates if updating an artifact file in the artifact directory. Omit this field when editing non-artifact files. Should be updated if the content is changing meaningfully.",
-          properties: ARTIFACT_METADATA_PROPERTIES,
-          required: [...ARTIFACT_METADATA_REQUIRED],
-        },
         Edits: {
           type: "ARRAY",
           description:
-            "Several edits to make in this file in one call, instead of Target and Replacement. Every Target is located in the file as it is before this call, so edits must not overlap. If any edit fails, none are applied and every failing edit is reported.",
+            "Non-overlapping {Target, Replacement} edits against pre-call file text (atomic; use instead of Target/Replacement).",
           items: {
             type: "OBJECT",
             properties: {
               Replacement: {
                 type: "STRING",
-                description: "The content to replace this Target with. Use an empty string to delete it.",
+                description: "Replacement text (empty string deletes Target).",
               },
               Target: {
                 type: "STRING",
-                description:
-                  "The exact string to be replaced, including whitespace. Every occurrence in the file is replaced.",
+                description: "Exact text to replace, incl. whitespace (replaces all occurrences).",
                 minLength: "1",
               },
             },
@@ -129,18 +96,16 @@ export const AGY_BUILTIN_DECLARATIONS: readonly AgyFunctionDeclaration[] = [
         },
         Path: {
           type: "STRING",
-          description: "The absolute path of the file to modify.",
+          description: "Absolute path of the file to modify.",
           minLength: "1",
         },
         Replacement: {
           type: "STRING",
-          description:
-            "The content to replace the Target with. Use an empty string to delete the Target. Required unless Edits is set.",
+          description: "Replacement text (empty string deletes Target). Required unless Edits is set.",
         },
         Target: {
           type: "STRING",
-          description:
-            "The exact string to be replaced, including whitespace. If it appears multiple times in the file, every occurrence is replaced. Required unless Edits is set.",
+          description: "Exact text to replace, incl. whitespace (replaces all occurrences). Required unless Edits is set.",
         },
       },
       required: ["Path"],
@@ -149,33 +114,28 @@ export const AGY_BUILTIN_DECLARATIONS: readonly AgyFunctionDeclaration[] = [
   {
     name: "run_command",
     description:
-      "Execute a command in the workspace. Operating System: mac. Shell: zsh. Each command runs in a new session (working directory changes and environment variables do not persist across calls). Commands that do not finish within the specified wait time continue running in the background as tasks; the system will notify you when they finish, so do not poll their status or set timers to check on them. Instead, set NotificationTimeoutSeconds to be notified if a command is still running after that long.",
+      "Run a shell command in a new local session (Shell: zsh; cwd/env do not persist). If still running after wait timeout, continues as a background task; poll manage_task(\"status\") to inspect.",
     parameters: {
       type: "OBJECT",
       properties: {
         CommandLine: {
           type: "STRING",
-          description: "The exact command line string to execute.",
+          description: "Exact command line to execute.",
         },
         IsDaemon: {
           type: "BOOLEAN",
           description:
-            "Set to true for long-running support processes that are meant to keep running in the background indefinitely and are not expected to finish on their own (e.g., dev servers, file watchers, tunnels). Leave false (the default) for normal commands that are expected to terminate.",
-        },
-        NotificationTimeoutSeconds: {
-          type: "INTEGER",
-          description:
-            "Optional. If the command runs for longer than this duration (in seconds) after the wait time (WaitMsBeforeAsync), the system will notify you that it is still running. Use this instead of setting a manual timer for checking status of commands. Highly recommended if the command is expected to terminate at all. Do not set this for daemon commands, which are expected to run indefinitely.",
+            "True for indefinite background daemons (dev servers, watchers, tunnels). Default false.",
         },
         WaitMsBeforeAsync: {
           type: "INTEGER",
           description:
-            "Milliseconds to wait for the command to finish before backgrounding it (500 to 10000). Set to a larger value (e.g. 5000-10000) for commands expected to finish synchronously; set to 500 for commands intended to run in the background.",
+            "Milliseconds to wait before backgrounding (500-10000; 5000-10000 for sync commands, 500 for background).",
         },
         toolSummary: {
           type: "STRING",
           description:
-            "Brief 2-5 word noun phrase describing the command task. Capitalize like a sentence. Some examples: 'Git status check', 'Unit test execution', 'Package build', 'Dev server startup'.",
+            "Brief 2-5 word noun phrase describing the command (e.g. 'Git status check', 'Unit test execution').",
         },
       },
       required: ["CommandLine", "toolSummary", "WaitMsBeforeAsync"],
@@ -184,7 +144,7 @@ export const AGY_BUILTIN_DECLARATIONS: readonly AgyFunctionDeclaration[] = [
   {
     name: "manage_task",
     description:
-      "Manage the background tasks of this conversation: 'list' the running tasks, check a task's 'status' and recent log output, 'send_input' to a running task, or 'kill' one. Refer to tasks by the TaskId that 'list' reports; keep task references human-readable when talking to the user.",
+      "Manage background tasks: 'list', 'status' (recent logs), 'send_input', or 'kill'. Use TaskId from 'list'.",
     parameters: {
       type: "OBJECT",
       properties: {

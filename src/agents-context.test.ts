@@ -56,7 +56,7 @@ test("agents-context discovers hierarchical AGENTS.md and enforces equal-split t
     });
     assert.equal(inlineSections.length, 4); // 1 global + 3 workspace levels
     for (const wsSection of inlineSections.slice(1)) {
-      assert.match(wsSection, /…\[truncated\]$/);
+      assert.match(wsSection, /…\[truncated; call read_file\(".*"\) for full text\]$/);
     }
     const totalTokens = estimateTokens(["Base prompt", ...inlineSections].join("\n\n"));
     assert.ok(totalTokens <= 200, `Expected total tokens to stay near budget, got ${totalTokens}`);
@@ -94,7 +94,7 @@ test("buildServerInstructions auto-seeds ~/.gemini-space/AGENTS.md, renders temp
     assert.equal(existsSync(seededFile), true);
     assert.match(readFileSync(seededFile, "utf8"), /\{\{hostLabel\}\}/);
     assert.match(initial, /Host: "MY-DEV-BOX"/);
-    assert.match(initial, /waits up to 45s/);
+    assert.match(initial, /waits <= 45s/);
     assert.match(initial, /Fedora workstation details\./);
     assert.match(initial, /workspace\/AGENTS\.md/);
 

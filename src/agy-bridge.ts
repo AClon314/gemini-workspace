@@ -205,15 +205,14 @@ export class AgyBridge {
   async listTools(hostLabel?: string): Promise<ExposedMcpTool[]> {
     if (!this.cachedTools) {
       const envInfo = detectHostEnvironment(hostLabel);
-      const hostPrefix = `[Local Host: ${envInfo.hostLabel} (${envInfo.osName})] `;
+      const hostPrefix = `[Local: ${envInfo.hostLabel}/${envInfo.osName}] `;
       const allowed = new Set(this.config.exposedTools);
       this.cachedTools = AGY_BUILTIN_DECLARATIONS
         .filter((d) => allowed.has(d.name) && d.name !== "ask_question")
         .map((d) => {
           let desc = (d.description ?? "")
-            .replace("Operating System: mac. Shell: zsh.", `Operating System: ${envInfo.osName}. Shell: ${envInfo.shellName}.`)
-            .replace("Execute a command in the workspace.", "Execute a shell command directly on the user's real local host.");
-          if (["run_command", "read_file", "write_file", "edit_file"].includes(d.name)) {
+            .replace("Shell: zsh", `Shell: ${envInfo.shellName}`);
+          if (["run_command", "read_file", "write_file", "edit_file", "manage_task"].includes(d.name)) {
             desc = `${hostPrefix}${desc}`;
           }
           return {

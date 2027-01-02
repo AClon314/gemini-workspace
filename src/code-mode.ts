@@ -54,9 +54,9 @@ export function codeModeToolDefinitions(holdMs: number, hostLabel?: string): Exp
     {
       name: "execute",
       description: [
-        `[Local Host: ${envInfo.hostLabel} (${envInfo.osName})] Execute an async JavaScript snippet directly on the user's real local host (NOT cloud sandbox) to batch multiple local file/command and fast-tool calls in one round trip.`,
-        "Available globals: `tools.read_file`, `tools.write_file`, `tools.edit_file`, `tools.run_command`, `tools.manage_task`, `tools.batch_search`, `tools.apply_edits`, `tools.read_slices`, `tools.quick_outline`, `tools.run_checks` (each returns `{ text, isError, content }`), `console.log(...)`, `sleep(ms)`, `fetch`, `Buffer`, `URL`.",
-        `Use \`return <value>\` to return JSON-serializable data. Holds up to ${holdSec}s; if still running, returns \`execution_id\` for \`poll_execution\`.`,
+        `[Local: ${envInfo.hostLabel}/${envInfo.osName}] Run async JS on the local host (NOT cloud sandbox) to batch tool calls in one round trip.`,
+        "Globals: `tools.<name>` for all local tools except execute/poll_execution/cancel_execution (each returns `{ text, isError, content }`), `console.log(...)`, `sleep(ms)`, `fetch`, `Buffer`, `URL`.",
+        `Use \`return <value>\` for JSON-serializable output. Holds <=${holdSec}s; else returns \`execution_id\` for \`poll_execution\`.`,
       ].join(" "),
       inputSchema: cleanGeminiToolSchema({
         type: "object",

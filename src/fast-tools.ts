@@ -26,7 +26,7 @@ const DEFINITIONS: FastToolDefinition[] = [
   {
     name: "batch_search",
     description:
-      "Parallel search in one call: literal text, regex, fuzzy paths, glob (*/{a,b}, no |), read-only git. path rel/abs file/dir; glob filters text/regex; fileType lang/ext (text/regex/fuzzy). multiline spans lines (dot too); count/file=lines or multiline occurrences. Defaults: outputMode=content, caseSensitive=true, contextLines=0, maxResults=40, maxChars=24000 (32768B UTF-8 max); glob sortBy=path (mtime newest).",
+      "Parallel search in one call: literal, regex, fuzzy paths, glob (*/{a,b}, no |), read-only git. path: abs or rel to abs cwd; glob filters text/regex; fileType: lang/ext. multiline spans lines (dot matches \\n); count/file counts lines or multiline matches. Defaults: content, caseSensitive=true, contextLines=0, maxResults=40, glob sortBy=path (mtime newest).",
     inputSchema: {
       type: "object",
       properties: {
@@ -60,7 +60,7 @@ const DEFINITIONS: FastToolDefinition[] = [
   },
   {
     name: "apply_edits",
-    description: `Atomic multi-file edits. Exact target in 1-based window (all if replaceAll). Nonempty hunks XOR full-file create. overwrite allows replacing via create. bestEffort writes valid files atomically per file, gives closest lines, skips verify on failure. dryRun=true validates only. verify runs a shell command in cwd after writes (max ${MCP_CALL_BUDGET_SEC}s). 32768 UTF-8 bytes output.`,
+    description: `Atomic multi-file edits. Exact target in 1-based window (all if replaceAll). Nonempty hunks XOR full-file create (overwrite allows replace). bestEffort writes valid files atomically per file, shows closest lines, skips verify on failure. dryRun=true validates only. verify runs shell cmd in cwd (max ${MCP_CALL_BUDGET_SEC}s).`,
     inputSchema: {
       type: "object",
       properties: {
@@ -105,7 +105,7 @@ const DEFINITIONS: FastToolDefinition[] = [
   {
     name: "read_slices",
     description:
-      "Batch symbol outlines (TS/JS/HTML/Vue/Svelte/CSS/Py/GDScript/Go/Rust/Java/MD/JSON/YAML; max 40 files) plus small <=120-line slices. For >150 known lines, prefer parallel read_file(StartLine, EndLine). slices: 1-based inclusive [start,end]; lineRanges: 'path:start-end,s2-e2'. maxChars default 24000; 32768 UTF-8 bytes total.",
+      "Batch symbol outlines (TS/JS/HTML/Vue/Svelte/CSS/Py/GDScript/Go/Rust/Java/MD/JSON/YAML; <=40 files) + <=120-line slices. For >150 known lines, prefer parallel read_file(StartLine,EndLine). slices: 1-based [start,end]; lineRanges: 'path:start-end,s2-e2'.",
     inputSchema: {
       type: "object",
       properties: {
@@ -136,7 +136,7 @@ const DEFINITIONS: FastToolDefinition[] = [
   {
     name: "quick_outline",
     description:
-      "Symbol/section line-range outlines for large files (TS/JS/HTML/Vue/Svelte/CSS/Py/GDScript/Go/Rust/Java/MD/JSON/YAML; max 40) before ranged read_file(StartLine, EndLine). maxChars default 24000; 32768 UTF-8 bytes total.",
+      "Symbol/section line-range outlines for large files (same languages as read_slices; <=40 files) before ranged read_file(StartLine,EndLine).",
     inputSchema: {
       type: "object",
       properties: {
@@ -149,7 +149,7 @@ const DEFINITIONS: FastToolDefinition[] = [
   },
   {
     name: "run_checks",
-    description: `Run >=2 independent non-interactive shell commands concurrently (typecheck, lint, tests). outputMode 'compact' (default) hides passing logs, keeps failures; 'full' keeps passing stdout. concurrency default 4. Shared ${MCP_CALL_BUDGET_SEC}s budget per call; commands that cannot start in time are marked not run, so use run_command for longer jobs. command.cwd overrides cwd; name is a label. maxChars default 24000; 32768 UTF-8 bytes total.`,
+    description: `Run >=2 independent non-interactive shell commands concurrently. outputMode: 'compact' (default: hide passing logs) or 'full'. concurrency=4. Shared ${MCP_CALL_BUDGET_SEC}s budget; unstarted commands are skipped (use run_command for longer jobs). command.cwd overrides cwd; name labels output.`,
     inputSchema: {
       type: "object",
       properties: {

@@ -46,7 +46,7 @@ const skillsConfigSchema = z.object({
 
 const instructionsConfigSchema = z.object({
   baseFile: z.string().trim().min(1).default("~/.gemini-space/AGENTS.md"),
-  maxTokens: z.number().int().min(100).max(32_000).default(600),
+  maxTokens: z.number().int().min(100).max(32_000).default(2000),
   globalAgentsMode: z.enum(AGENTS_INJECTION_MODES).default("inline"),
   workspaceAgentsMode: z.enum(AGENTS_INJECTION_MODES).default("link"),
   workspaceAgentsPaths: z.array(z.string().trim().min(1)).default([]),

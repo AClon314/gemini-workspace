@@ -662,7 +662,6 @@ test("deterministic agy 1.5.25 parity contracts: validation, read_file paginatio
   const ptyCheck = await bridge.callTool("s1", "run_command", {
     CommandLine: '[ -t 0 ] && [ -t 1 ] && [ -t 2 ] && echo "PTY_OK HOME=$HOME"',
     WaitMsBeforeAsync: 5000,
-    NotificationTimeoutSeconds: 1,
     toolSummary: "Verify PTY and HOME",
   });
   const ptyTxt = (ptyCheck.content[0] as { text: string }).text;

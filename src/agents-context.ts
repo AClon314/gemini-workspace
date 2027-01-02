@@ -29,11 +29,11 @@ export interface AgentsInstructionsOptions {
 
 export function buildDefaultBaseInstructionsTemplate(codeModeEnabled: boolean): string {
   const lines = [
-    `Host: "{{hostLabel}}" ({{osName}}, {{shellName}}). Tools execute directly on the user's machine—always prefer them over the cloud sandbox for local files, Git, services, and devices.`,
-    `- Files: pass absolute paths. Use read_file/edit_file/write_file for single files; batch_search/quick_outline/read_slices/apply_edits/run_checks (require absolute cwd) for multi-file ops.`,
-    `- Shell: run_command waits up to {{holdSeconds}}s before backgrounding; poll manage_task("status") if needed.`,
-    ...(codeModeEnabled ? [`- Code Mode: use execute to run an async JS snippet over tools.* in one round trip.`] : []),
-    `- Reconnect: if this connector disconnects (e.g. after a service restart) and tools disappear on a later turn, ask the user to mention @<connector> (such as @Gemini Space) to re-attach it.`,
+    `Host: "{{hostLabel}}" ({{osName}}, {{shellName}}). Prefer these local tools over the cloud sandbox for local files, Git, services, and devices.`,
+    `- Files: pass absolute paths (cwd included). Single-file: read_file/edit_file/write_file. Multi-file: batch_search/quick_outline/read_slices/apply_edits/run_checks (output cap: 24000 chars / 32768B UTF-8).`,
+    `- Shell: run_command waits <= {{holdSeconds}}s before backgrounding; poll manage_task("status") if needed.`,
+    ...(codeModeEnabled ? [`- Code Mode: execute runs async JS over tools.* in one round trip.`] : []),
+    `- Reconnect: if tools disappear after a restart, ask the user to mention @<connector> to re-attach.`,
   ];
   return `${lines.join("\n")}\n`;
 }
@@ -176,11 +176,14 @@ const TRUNCATION_SUFFIX = "\n…[truncated]";
 /**
  * Truncates text so its estimated token count does not exceed `maxTokens`.
  */
-export function truncateToTokens(text: string, maxTokens: number): string {
+export function truncateToTokens(text: string, maxTokens: number, sourcePath?: string): string {
   if (maxTokens <= 0 || !text) return "";
   if (estimateTokens(text) <= maxTokens) return text;
 
-  const suffixTokens = estimateTokens(TRUNCATION_SUFFIX);
+  const suffix = sourcePath
+    ? `\n…[truncated; call read_file("${sourcePath}") for full text]`
+    : TRUNCATION_SUFFIX;
+  const suffixTokens = estimateTokens(suffix);
   const budget = Math.max(1, maxTokens - suffixTokens);
 
   let lo = 0;
@@ -193,7 +196,7 @@ export function truncateToTokens(text: string, maxTokens: number): string {
       hi = mid - 1;
     }
   }
-  return text.slice(0, lo).trimEnd() + TRUNCATION_SUFFIX;
+  return text.slice(0, lo).trimEnd() + suffix;
 }
 
 /**
@@ -253,7 +256,7 @@ export function buildAgentsSections(
   options: AgentsInstructionsOptions,
 ): string[] {
   const sections: string[] = [];
-  const maxTokens = Math.max(100, options.maxTokens ?? 600);
+  const maxTokens = Math.max(100, options.maxTokens ?? 2000);
   const globalAgentsMode = options.globalAgentsMode ?? "inline";
   const workspaceAgentsMode = options.workspaceAgentsMode ?? "link";
   const workspaceAgentsPaths = options.workspaceAgentsPaths ?? [];
@@ -282,7 +285,7 @@ export function buildAgentsSections(
         const header = `## Host Context (${globalAgentsPath})\n`;
         const remaining = Math.max(0, maxTokens - usedTokens - estimateTokens(header));
         if (remaining > 12) {
-          const body = truncateToTokens(content.trim(), remaining);
+          const body = truncateToTokens(content.trim(), remaining, globalAgentsPath);
           const block = `${header}${body}`;
           sections.push(block);
           usedTokens += estimateTokens(block);
@@ -331,7 +334,7 @@ export function buildAgentsSections(
           for (const b of rawBlocks) {
             const headerTokens = estimateTokens(b.header);
             const bodyBudget = Math.max(8, perFileBudget - headerTokens);
-            const block = `${b.header}${truncateToTokens(b.body, bodyBudget)}`;
+            const block = `${b.header}${truncateToTokens(b.body, bodyBudget, b.path)}`;
             sections.push(block);
             usedTokens += estimateTokens(block);
           }
