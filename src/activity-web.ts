@@ -1225,16 +1225,17 @@ function renderDashboardHtml(data: {
 
     function summarizeUa(ua) {
       if (!ua) return "—";
-      if (/Dalvik|okhttp|Android/i.test(ua)) {
-        if (/Chrome\//i.test(ua)) return "Android Chrome";
-        if (/Firefox\//i.test(ua)) return "Android Firefox";
+      const s = String(ua).toLowerCase();
+      if (s.includes("dalvik") || s.includes("okhttp") || s.includes("android")) {
+        if (s.includes("chrome/")) return "Android Chrome";
+        if (s.includes("firefox/")) return "Android Firefox";
         return "Android App";
       }
-      if (/Edg\//i.test(ua)) return "Edge";
-      if (/Chrome\//i.test(ua)) return "Chrome";
-      if (/Firefox\//i.test(ua)) return "Firefox";
-      if (/Safari\//i.test(ua)) return "Safari";
-      return ua.slice(0, 28);
+      if (s.includes("edg/")) return "Edge";
+      if (s.includes("chrome/")) return "Chrome";
+      if (s.includes("firefox/")) return "Firefox";
+      if (s.includes("safari/")) return "Safari";
+      return String(ua).slice(0, 28);
     }
 
     // Format log timestamps in browser local time & wire expandable table rows + filter
