@@ -466,8 +466,8 @@ class GeminiNodeTracker {
      * down to the bottom composer. Returns null if fewer than 200px remain.
      */
     private fun computeLiveCanvasRect(activeTurnRect: Rect, safeVp: Rect): Rect? {
-        val top = maxOf(activeTurnRect.bottom + 24, safeVp.top + 16)
-        val bottom = safeVp.bottom - 24
+        val top = maxOf(activeTurnRect.bottom + 4, safeVp.top + 8)
+        val bottom = safeVp.bottom - 16
         if (bottom - top < 200) return null
         val left = activeTurnRect.left.coerceAtLeast(safeVp.left + 24)
         val right = activeTurnRect.right.coerceAtMost(safeVp.right - 24)

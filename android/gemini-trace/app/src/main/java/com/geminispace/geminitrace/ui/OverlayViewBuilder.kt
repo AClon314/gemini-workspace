@@ -485,7 +485,13 @@ class OverlayViewBuilder(private val context: Context) {
                 ).apply { bottomMargin = dp(6) }
                 setPadding(dp(10), dp(8), dp(10), dp(8))
 
-                // Header (click to collapse)
+                // Overlay-safe partial text selection state (shared with compact top action buttons)
+                var selStart = -1
+                var selEnd = -1
+                val highlightColor = if (p.isDark) Color.parseColor("#665E97F6") else Color.parseColor("#550B57D0")
+                lateinit var copySelBtn: TextView
+
+                // Header (click to collapse) with compact top Copy / Copy-Selection buttons
                 addView(LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -532,6 +538,46 @@ class OverlayViewBuilder(private val context: Context) {
                         maxLines = 1
                     })
 
+                    copySelBtn = TextView(context).apply {
+                        text = "复制选中"
+                        visibility = View.GONE
+                        setTextColor(p.accentText)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f)
+                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                        background = roundedBg(p.accentSoft, null, 8)
+                        setPadding(dp(6), dp(2), dp(6), dp(2))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { marginStart = dp(6) }
+                        setOnClickListener {
+                            if (selStart >= 0 && selEnd > selStart && selEnd <= fullText.length) {
+                                val snippet = fullText.substring(selStart, selEnd)
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Gemini Trace Selection", snippet))
+                                Toast.makeText(context, "已复制选中内容", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    addView(copySelBtn)
+
+                    addView(TextView(context).apply {
+                        text = "复制"
+                        setTextColor(p.text)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f)
+                        background = roundedBg(p.tonal, p.border, 8)
+                        setPadding(dp(6), dp(2), dp(6), dp(2))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { marginStart = dp(6) }
+                        setOnClickListener {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Gemini Trace Call", fullText))
+                            Toast.makeText(context, "已复制全部", Toast.LENGTH_SHORT).show()
+                        }
+                    })
+
                     addView(TextView(context).apply {
                         text = "▴"
                         setTextColor(p.muted)
@@ -539,13 +585,6 @@ class OverlayViewBuilder(private val context: Context) {
                         setPadding(dp(6), 0, 0, 0)
                     })
                 })
-
-                // Overlay-safe partial text selection (drag or tap word, no native ActionMode/Activity needed)
-                var selStart = -1
-                var selEnd = -1
-                val highlightColor = if (p.isDark) Color.parseColor("#665E97F6") else Color.parseColor("#550B57D0")
-                lateinit var selectionHint: TextView
-                lateinit var copySelBtn: TextView
 
                 fun updateSelectionUi(tv: TextView) {
                     val hasRange = selStart >= 0 && selEnd > selStart && selEnd <= fullText.length
@@ -558,12 +597,10 @@ class OverlayViewBuilder(private val context: Context) {
                             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                         )
                         tv.text = spannable
-                        selectionHint.text = "已选 ${selEnd - selStart} 字"
                         copySelBtn.visibility = View.VISIBLE
                         onSelectionActive(true)
                     } else {
                         tv.text = fullText
-                        selectionHint.text = "拖动可局部选字"
                         copySelBtn.visibility = View.GONE
                         onSelectionActive(false)
                     }
@@ -634,76 +671,6 @@ class OverlayViewBuilder(private val context: Context) {
                     }
                 }
                 addView(selectableTv)
-
-                // Inline action strip for partial copy / full copy / collapse
-                addView(LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { topMargin = dp(6) }
-
-                    selectionHint = TextView(context).apply {
-                        text = "拖动可局部选字"
-                        setTextColor(p.muted)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f)
-                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    }
-                    addView(selectionHint)
-
-                    copySelBtn = TextView(context).apply {
-                        text = "复制选中"
-                        visibility = View.GONE
-                        setTextColor(p.accentText)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f)
-                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                        background = roundedBg(p.accentSoft, null, 10)
-                        setPadding(dp(8), dp(4), dp(8), dp(4))
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ).apply { marginEnd = dp(6) }
-                        setOnClickListener {
-                            if (selStart >= 0 && selEnd > selStart && selEnd <= fullText.length) {
-                                val snippet = fullText.substring(selStart, selEnd)
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Gemini Trace Selection", snippet))
-                                Toast.makeText(context, "已复制选中内容", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                    addView(copySelBtn)
-
-                    addView(TextView(context).apply {
-                        text = "复制全部"
-                        setTextColor(p.text)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f)
-                        background = roundedBg(p.tonal, p.border, 10)
-                        setPadding(dp(8), dp(4), dp(8), dp(4))
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ).apply { marginEnd = dp(6) }
-                        setOnClickListener {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("Gemini Trace Call", fullText))
-                            Toast.makeText(context, "已复制全部", Toast.LENGTH_SHORT).show()
-                        }
-                    })
-
-                    addView(TextView(context).apply {
-                        text = "收起"
-                        setTextColor(p.muted)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f)
-                        background = roundedBg(p.tonal, p.border, 10)
-                        setPadding(dp(8), dp(4), dp(8), dp(4))
-                        setOnClickListener {
-                            onSelectionActive(false)
-                            onClick()
-                        }
-                    })
-                })
             }
         }
 
