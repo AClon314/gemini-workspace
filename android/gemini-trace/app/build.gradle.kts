@@ -36,8 +36,8 @@ android {
         applicationId = "com.geminispace.geminitrace"
         minSdk = 26
         targetSdk = 34
-        versionCode = 113
-        versionName = "1.1.3"
+        versionCode = 114
+        versionName = "1.1.4"
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"$defaultServerUrl\"")
     }
 
