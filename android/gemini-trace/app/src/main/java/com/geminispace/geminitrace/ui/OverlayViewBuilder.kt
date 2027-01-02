@@ -868,6 +868,24 @@ class OverlayViewBuilder(private val context: Context) {
             elevation = if (p.isDark) dp(10).toFloat() else 0f
             layoutParams = ViewGroup.LayoutParams(drawerWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
 
+            // Drag handle pill at the very top so the user can move the floating drawer to inspect the background
+            addView(LinearLayout(context).apply {
+                tag = TAG_DRAWER_DRAG_HANDLE
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                contentDescription = "拖动窗口（双击归位）"
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(20),
+                )
+                setPadding(0, dp(8), 0, dp(4))
+                addView(View(context).apply {
+                    background = roundedBg(p.muted, null, 2)
+                    alpha = if (p.isDark) 0.45f else 0.35f
+                    layoutParams = LinearLayout.LayoutParams(dp(36), dp(4))
+                })
+            })
+
             // Header: connection dot merged into title, compact settings & close buttons
             val connDotColor = when (state.connectionState) {
                 ConnectionState.CONNECTED -> if (cluster.runningCallCount > 0) p.accent else p.ok
@@ -882,10 +900,11 @@ class OverlayViewBuilder(private val context: Context) {
                 else -> ""
             }
             addView(LinearLayout(context).apply {
+                tag = TAG_DRAWER_HEADER
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(48)
-                setPadding(dp(14), dp(6), dp(8), dp(6))
+                minimumHeight = dp(44)
+                setPadding(dp(14), dp(2), dp(8), dp(6))
 
                 addView(dotView(connDotColor, 8, pulsing = cluster.runningCallCount > 0))
 
@@ -1337,5 +1356,7 @@ class OverlayViewBuilder(private val context: Context) {
     companion object {
         const val TAG_LIVE_CANVAS_SCROLL = "live_canvas_scroll"
         const val TAG_DRAWER_SCROLL = "drawer_scroll"
+        const val TAG_DRAWER_DRAG_HANDLE = "drawer_drag_handle"
+        const val TAG_DRAWER_HEADER = "drawer_header"
     }
 }

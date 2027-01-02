@@ -9,11 +9,13 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import kotlin.math.abs
 import com.geminispace.geminitrace.data.ActivityCallRecord
 import com.geminispace.geminitrace.data.SessionClusterer
 import com.geminispace.geminitrace.data.StreamUiState
@@ -81,6 +83,9 @@ class TraceDrawerActivity : Activity() {
     private var drawerLastContentHeight = 0
     private var pendingEnterAnimation = true
     private var drawerEnterAnimating = false
+    private var drawerOffsetX = 0f
+    private var drawerOffsetY = 0f
+    private var lastHandleTapUptimeMs = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,6 +104,8 @@ class TraceDrawerActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
+            clipChildren = false
+            clipToPadding = false
             setPadding(padH, padV, padH, padV)
             setOnClickListener { finish() }
         }
@@ -119,6 +126,8 @@ class TraceDrawerActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         selectedScope = parseScope(intent.getStringExtra(EXTRA_SCOPE))
+        drawerOffsetX = 0f
+        drawerOffsetY = 0f
         pendingEnterAnimation = true
         rebuildDrawer(resetScroll = true)
     }
@@ -229,13 +238,17 @@ class TraceDrawerActivity : Activity() {
         drawerUserTouching = false
         rootFrame.removeAllViews()
         rootFrame.addView(drawerView, lp)
+        drawerView.translationX = drawerOffsetX
+        drawerView.translationY = drawerOffsetY
+
+        attachDrawerDragHandle(drawerView)
 
         if (pendingEnterAnimation) {
             pendingEnterAnimation = false
             if (M3Motion.animatorsEnabled()) {
                 drawerEnterAnimating = true
                 drawerView.alpha = 0f
-                drawerView.translationY = dp(14).toFloat()
+                drawerView.translationY = drawerOffsetY + dp(14).toFloat()
                 drawerView.scaleX = 0.97f
                 drawerView.scaleY = 0.97f
                 drawerView.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
@@ -247,7 +260,7 @@ class TraceDrawerActivity : Activity() {
                         drawerView.pivotY = drawerView.height.toFloat()
                         drawerView.animate()
                             .alpha(1f)
-                            .translationY(0f)
+                            .translationY(drawerOffsetY)
                             .scaleX(1f)
                             .scaleY(1f)
                             .setDuration(M3Motion.DRAWER_ENTER_MS)
@@ -316,6 +329,95 @@ class TraceDrawerActivity : Activity() {
                 }
             })
         }
+    }
+
+    private fun attachDrawerDragHandle(drawerView: View) {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val dragListener = object : View.OnTouchListener {
+            private var downRawX = 0f
+            private var downRawY = 0f
+            private var startOffX = 0f
+            private var startOffY = 0f
+            private var dragging = false
+
+            override fun onTouch(v: View, ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        drawerView.animate().cancel()
+                        drawerEnterAnimating = false
+                        downRawX = ev.rawX
+                        downRawY = ev.rawY
+                        startOffX = drawerOffsetX
+                        startOffY = drawerOffsetY
+                        dragging = false
+                        drawerUserTouching = true
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = ev.rawX - downRawX
+                        val dy = ev.rawY - downRawY
+                        if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                            dragging = true
+                        }
+                        if (dragging) {
+                            val clamped = clampDrawerOffset(drawerView, startOffX + dx, startOffY + dy)
+                            drawerOffsetX = clamped.first
+                            drawerOffsetY = clamped.second
+                            drawerView.translationX = drawerOffsetX
+                            drawerView.translationY = drawerOffsetY
+                        }
+                        return true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        drawerUserTouching = false
+                        drawerLastScrollUptimeMs = SystemClock.uptimeMillis()
+                        if (!dragging && ev.actionMasked == MotionEvent.ACTION_UP) {
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastHandleTapUptimeMs <= 320L && (drawerOffsetX != 0f || drawerOffsetY != 0f)) {
+                                lastHandleTapUptimeMs = 0L
+                                drawerOffsetX = 0f
+                                drawerOffsetY = 0f
+                                drawerView.animate()
+                                    .translationX(0f)
+                                    .translationY(0f)
+                                    .setDuration(180L)
+                                    .setInterpolator(M3Motion.EMPHASIZED_DECELERATE)
+                                    .start()
+                            } else {
+                                lastHandleTapUptimeMs = now
+                            }
+                        }
+                        dragging = false
+                        return true
+                    }
+                }
+                return false
+            }
+        }
+        drawerView.findViewWithTag<View>(OverlayViewBuilder.TAG_DRAWER_DRAG_HANDLE)
+            ?.setOnTouchListener(dragListener)
+        drawerView.findViewWithTag<View>(OverlayViewBuilder.TAG_DRAWER_HEADER)
+            ?.setOnTouchListener(dragListener)
+    }
+
+    private fun clampDrawerOffset(drawerView: View, rawX: Float, rawY: Float): Pair<Float, Float> {
+        val parentW = rootFrame.width.toFloat()
+        val parentH = rootFrame.height.toFloat()
+        if (parentW <= 0f || parentH <= 0f || drawerView.width <= 0 || drawerView.height <= 0) {
+            return rawX to rawY
+        }
+        val keepVisibleX = dp(72).toFloat()
+        val minTop = dp(12).toFloat()
+        val keepHeaderVisibleBottom = dp(64).toFloat()
+
+        val minTx = keepVisibleX - drawerView.right.toFloat()
+        val maxTx = parentW - keepVisibleX - drawerView.left.toFloat()
+        val minTy = minTop - drawerView.top.toFloat()
+        val maxTy = parentH - keepHeaderVisibleBottom - drawerView.top.toFloat()
+
+        val clampedX = if (minTx <= maxTx) rawX.coerceIn(minTx, maxTx) else 0f
+        val clampedY = if (minTy <= maxTy) rawY.coerceIn(minTy, maxTy) else 0f
+        return clampedX to clampedY
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
