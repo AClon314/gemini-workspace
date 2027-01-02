@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { estimateTokens } from "./activity-store.js";
@@ -98,6 +99,78 @@ export interface DiscoveredAgentsFile {
   content: string;
 }
 
+/**
+ * Deduplicates AGENTS.md files by:
+ * 1. Exact resolved path
+ * 2. Symlink canonical target (`realpathSync`)
+ * 3. Hardlink identity (`dev:ino`)
+ * 4. Normalized content SHA-256 hash (catches copied files)
+ */
+export class AgentsFileDeduplicator {
+  private readonly seenPaths = new Set<string>();
+  private readonly seenRealPaths = new Set<string>();
+  private readonly seenInodes = new Set<string>();
+  private readonly seenHashes = new Set<string>();
+
+  markPathOnly(filePath: string): void {
+    this.seenPaths.add(resolve(filePath));
+  }
+
+  markFile(filePath: string, preloadedContent?: string | null): void {
+    const abs = resolve(filePath);
+    this.seenPaths.add(abs);
+    const id = inspectFileIdentity(abs);
+    if (id.realPath) this.seenRealPaths.add(id.realPath);
+    if (id.inodeKey) this.seenInodes.add(id.inodeKey);
+    const content = preloadedContent !== undefined ? preloadedContent : readFileSafe(abs);
+    if (content !== null) {
+      this.seenHashes.add(hashAgentsContent(content));
+    }
+  }
+
+  tryClaim(filePath: string, content: string): boolean {
+    const abs = resolve(filePath);
+    if (this.seenPaths.has(abs)) return false;
+
+    const id = inspectFileIdentity(abs);
+    if (id.realPath && this.seenRealPaths.has(id.realPath)) return false;
+    if (id.inodeKey && this.seenInodes.has(id.inodeKey)) return false;
+
+    const hash = hashAgentsContent(content);
+    if (this.seenHashes.has(hash)) return false;
+
+    this.seenPaths.add(abs);
+    if (id.realPath) this.seenRealPaths.add(id.realPath);
+    if (id.inodeKey) this.seenInodes.add(id.inodeKey);
+    this.seenHashes.add(hash);
+    return true;
+  }
+}
+
+function inspectFileIdentity(filePath: string): { realPath?: string; inodeKey?: string } {
+  let realPath: string | undefined;
+  let inodeKey: string | undefined;
+  try {
+    realPath = realpathSync(filePath);
+  } catch {
+    // ignore
+  }
+  try {
+    const st = statSync(filePath);
+    if (st.isFile() && st.ino > 0) {
+      inodeKey = `${st.dev}:${st.ino}`;
+    }
+  } catch {
+    // ignore
+  }
+  return { realPath, inodeKey };
+}
+
+function hashAgentsContent(content: string): string {
+  const normalized = content.replace(/\r\n/g, "\n").trim();
+  return createHash("sha256").update(normalized, "utf8").digest("hex");
+}
+
 const TRUNCATION_SUFFIX = "\n…[truncated]";
 
 /**
@@ -131,8 +204,19 @@ export function truncateToTokens(text: string, maxTokens: number): string {
 export function discoverHierarchicalAgentsFiles(
   paths: readonly string[],
   excludePaths: ReadonlySet<string> = new Set(),
+  deduplicator?: AgentsFileDeduplicator,
 ): DiscoveredAgentsFile[] {
-  const seen = new Set<string>(excludePaths);
+  const dedup = deduplicator ?? new AgentsFileDeduplicator();
+  if (!deduplicator) {
+    for (const excluded of excludePaths) {
+      dedup.markFile(excluded);
+    }
+  } else {
+    for (const excluded of excludePaths) {
+      dedup.markPathOnly(excluded);
+    }
+  }
+  const visitedCandidates = new Set<string>();
   const found: DiscoveredAgentsFile[] = [];
 
   for (const rawPath of paths) {
@@ -152,10 +236,10 @@ export function discoverHierarchicalAgentsFiles(
 
     for (const dir of chain) {
       const candidate = join(dir, "AGENTS.md");
-      if (seen.has(candidate)) continue;
-      seen.add(candidate);
+      if (visitedCandidates.has(candidate)) continue;
+      visitedCandidates.add(candidate);
       const content = readFileSafe(candidate);
-      if (content !== null) {
+      if (content !== null && dedup.tryClaim(candidate, content)) {
         found.push({ path: candidate, content });
       }
     }
@@ -177,6 +261,10 @@ export function buildAgentsSections(
 
   const home = options.homeDir ?? homedir();
   const globalAgentsPath = resolve(join(home, ".agents", "AGENTS.md"));
+  const dedup = new AgentsFileDeduplicator();
+  for (const excluded of options.excludeFiles ?? []) {
+    dedup.markFile(excluded);
+  }
   const exclude = new Set<string>([
     globalAgentsPath,
     ...(options.excludeFiles ?? []).map((p) => resolve(p)),
@@ -185,7 +273,7 @@ export function buildAgentsSections(
   // 1. Global ~/.agents/AGENTS.md (none / link / inline, default inline)
   if (globalAgentsMode !== "none") {
     const content = readFileSafe(globalAgentsPath);
-    if (content !== null) {
+    if (content !== null && dedup.tryClaim(globalAgentsPath, content)) {
       if (globalAgentsMode === "link") {
         const block = `Global host notes: [~/.agents/AGENTS.md](${globalAgentsPath})`;
         sections.push(block);
@@ -208,7 +296,7 @@ export function buildAgentsSections(
     const rawRoots = workspaceAgentsPaths.length > 0
       ? workspaceAgentsPaths
       : [options.fallbackWorkspace];
-    const files = discoverHierarchicalAgentsFiles(rawRoots, exclude);
+    const files = discoverHierarchicalAgentsFiles(rawRoots, exclude, dedup);
 
     if (files.length > 0) {
       if (workspaceAgentsMode === "link") {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -118,6 +118,58 @@ test("buildServerInstructions auto-seeds ~/.gemini-space/AGENTS.md, renders temp
     assert.match(customized, /^Custom base prompt for MY-DEV-BOX \(hold 30s\)\./);
     assert.match(customized, /Fedora workstation details\./);
     assert.match(customized, /workspace\/AGENTS\.md/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("buildAgentsSections deduplicates AGENTS.md by symlink, hardlink, and content hash", () => {
+  const root = mkdtempSync(join(tmpdir(), "gemini-space-agents-dedup-test-"));
+  try {
+    const fakeHome = join(root, "home");
+    const globalDir = join(fakeHome, ".agents");
+    const projectSymlink = join(fakeHome, "proj-sym");
+    const projectHardlink = join(fakeHome, "proj-hard");
+    const projectCopy = join(fakeHome, "proj-copy");
+    const projectUnique = join(fakeHome, "proj-unique");
+    mkdirSync(globalDir, { recursive: true });
+    mkdirSync(projectSymlink, { recursive: true });
+    mkdirSync(projectHardlink, { recursive: true });
+    mkdirSync(projectCopy, { recursive: true });
+    mkdirSync(projectUnique, { recursive: true });
+
+    const globalFile = join(globalDir, "AGENTS.md");
+    writeFileSync(globalFile, "Shared host rules.\n");
+
+    // 1. Symlink at ~/AGENTS.md -> ~/.agents/AGENTS.md
+    symlinkSync(globalFile, join(fakeHome, "AGENTS.md"));
+    // 2. Hardlink inside proj-hard/AGENTS.md -> ~/.agents/AGENTS.md
+    linkSync(globalFile, join(projectHardlink, "AGENTS.md"));
+    // 3. Direct copy (with CRLF & trailing spaces) inside proj-copy/AGENTS.md
+    writeFileSync(join(projectCopy, "AGENTS.md"), "Shared host rules.\r\n  ");
+    // 4. Unique workspace file inside proj-unique/AGENTS.md
+    writeFileSync(join(projectUnique, "AGENTS.md"), "Unique project instructions.");
+    // 5. Duplicate copy of unique file inside proj-sym/AGENTS.md
+    writeFileSync(join(projectSymlink, "AGENTS.md"), "Unique project instructions.\n");
+
+    const sections = buildAgentsSections("Base prompt", {
+      maxTokens: 600,
+      globalAgentsMode: "inline",
+      workspaceAgentsMode: "link",
+      workspaceAgentsPaths: [projectUnique, projectSymlink, projectHardlink, projectCopy],
+      fallbackWorkspace: fakeHome,
+      homeDir: fakeHome,
+    });
+
+    assert.equal(sections.length, 2);
+    assert.match(sections[0]!, /Shared host rules\./);
+    // Only proj-unique/AGENTS.md should survive; symlink (~/AGENTS.md), hardlink (proj-hard),
+    // copied global (proj-copy), and copied unique (proj-sym) are all deduplicated.
+    assert.match(sections[1]!, /proj-unique\/AGENTS\.md/);
+    assert.doesNotMatch(sections[1]!, /home\/AGENTS\.md/);
+    assert.doesNotMatch(sections[1]!, /proj-hard\/AGENTS\.md/);
+    assert.doesNotMatch(sections[1]!, /proj-copy\/AGENTS\.md/);
+    assert.doesNotMatch(sections[1]!, /proj-sym\/AGENTS\.md/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
