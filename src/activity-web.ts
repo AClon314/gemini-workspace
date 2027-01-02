@@ -172,7 +172,7 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
       res.status(400).json({ error: "Missing challengeId, keyId, or signature" });
       return;
     }
-    const sess = deviceAuth.verifyChallenge(challengeId, keyId, signature);
+    const sess = deviceAuth.verifyChallenge(challengeId, keyId, signature, extractClientLoginMeta(req));
     if (!sess) {
       res.status(401).json({ error: "Invalid or expired challenge signature" });
       return;
@@ -801,6 +801,39 @@ function renderLoginHtml(): string {
 </html>`;
 }
 
+function summarizeCallArgs(argsJson: string): string {
+  try {
+    const obj = JSON.parse(argsJson) as Record<string, unknown>;
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      const priorityKeys = ["CommandLine", "Path", "TargetFile", "cwd", "query", "pattern", "toolSummary", "code"];
+      for (const k of priorityKeys) {
+        const v = obj[k];
+        if (typeof v === "string" && v.trim()) {
+          return v.trim().replace(/\s+/g, " ").slice(0, 120);
+        }
+      }
+      const entries = Object.entries(obj)
+        .slice(0, 3)
+        .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
+        .join(" ");
+      if (entries) return entries.replace(/\s+/g, " ").slice(0, 120);
+    }
+  } catch {
+    // Fallback to raw preview
+  }
+  return argsJson.replace(/\s+/g, " ").slice(0, 120);
+}
+
+function extractClientLoginMeta(req: Request): { ip?: string; userAgent?: string; origin?: string } {
+  const cfIp = req.header("cf-connecting-ip")?.trim();
+  const xff = req.header("x-forwarded-for")?.split(",")[0]?.trim();
+  const rawIp = cfIp || xff || req.ip || req.socket.remoteAddress || "";
+  const ip = rawIp.replace(/^::ffff:/, "").trim() || undefined;
+  const userAgent = req.header("user-agent")?.trim() || undefined;
+  const origin = req.header("origin")?.trim() || undefined;
+  return { ip, userAgent, origin };
+}
+
 function renderDashboardHtml(data: {
   activeSessions: number;
   selectedSession?: string;
@@ -816,27 +849,60 @@ function renderDashboardHtml(data: {
     }),
   ].join("");
 
-  const rows = data.calls.length === 0
-    ? `<p class="empty">No tool calls recorded yet.</p>`
+  const tableRows = data.calls.length === 0
+    ? `<tr><td colspan="7" class="empty" style="padding:18px;text-align:center;">No tool calls recorded yet.</td></tr>`
     : data.calls
         .map((c) => {
-          const badgeClass = c.status === "running" ? "run" : c.isError ? "bad" : "ok";
-          const badgeText = c.status === "running" ? "RUN" : c.isError ? "ERR" : "OK";
-          return `<details class="call ${c.isError ? "err" : c.status === "running" ? "run" : ""}">
-  <summary>
-    <span class="badge ${badgeClass}">${badgeText}</span>
-    <strong class="tool">${esc(c.tool)}</strong>
-    <span class="meta">session <code>${esc(c.mcpSessionId.slice(0, 8))}</code> · ${c.status === "running" ? "running" : `${c.durationMs} ms`}${c.toksPerSec !== null ? ` · ${c.toksPerSec.toFixed(1)} tok/s` : ""} · ${esc(c.createdAt.replace("T", " ").slice(0, 19))}Z</span>
-  </summary>
-  <div class="payload">
-    <div class="lbl">Arguments</div>
-    <pre>${esc(c.argsJson)}</pre>
-    <div class="lbl">Output Preview</div>
-    <pre>${esc(c.outputPreview)}</pre>
-  </div>
-</details>`;
+          const rowCls = c.status === "running" ? "row-run" : c.isError ? "row-err" : "row-ok";
+          const tagCls = c.status === "running" ? "tag-run" : c.isError ? "tag-err" : "tag-ok";
+          const tagText = c.status === "running" ? "RUN" : c.isError ? "ERR" : "OK";
+          const argsSummary = summarizeCallArgs(c.argsJson);
+          const sessionShort = c.mcpSessionId === "stateless" ? "stateless" : c.mcpSessionId.slice(0, 8);
+          const durText = c.status === "running" ? "running" : `${c.durationMs} ms`;
+          const speedText = c.toksPerSec !== null ? `${c.toksPerSec.toFixed(1)} tok/s` : "—";
+          const timeText = c.createdAt.replace("T", " ").slice(0, 19);
+          const searchQ = `${tagText} ${c.tool} ${sessionShort} ${argsSummary}`.toLowerCase();
+          return `<tr class="log-row ${rowCls}" data-call-id="${c.id}" data-q="${esc(searchQ)}">
+  <td class="col-status"><span class="tag ${tagCls}">${tagText}</span></td>
+  <td class="col-tool"><span class="chev">▸</span><strong class="tool">${esc(c.tool)}</strong></td>
+  <td class="col-args"><span class="args-preview" title="${esc(argsSummary)}">${esc(argsSummary)}</span></td>
+  <td class="col-sess"><code class="mono muted">${esc(sessionShort)}</code></td>
+  <td class="col-dur mono">${esc(durText)}</td>
+  <td class="col-spd mono">${esc(speedText)}</td>
+  <td class="col-time mono muted" data-utc="${esc(c.createdAt)}">${esc(timeText)}Z</td>
+</tr>
+<tr class="detail-row" data-detail-for="${c.id}" style="display:none;">
+  <td colspan="7">
+    <div class="payload">
+      <div class="lbl">Arguments</div>
+      <pre>${esc(c.argsJson)}</pre>
+      <div class="lbl">Output Preview</div>
+      <pre>${esc(c.outputPreview)}</pre>
+    </div>
+  </td>
+</tr>`;
         })
         .join("\n");
+
+  const rows = `<div class="log-controls">
+      <input id="logFilter" type="search" placeholder="Filter tool, arguments, session, or status (ok/err/run)…" />
+    </div>
+    <div class="table-wrap">
+      <table class="log-table">
+        <thead>
+          <tr>
+            <th class="col-status">Status</th>
+            <th class="col-tool">Tool</th>
+            <th class="col-args">Arguments</th>
+            <th class="col-sess">Session</th>
+            <th class="col-dur">Duration</th>
+            <th class="col-spd">Speed</th>
+            <th class="col-time">Time</th>
+          </tr>
+        </thead>
+        <tbody id="logTbody">${tableRows}</tbody>
+      </table>
+    </div>`;
 
   return `<!doctype html>
 <html lang="en">
@@ -880,17 +946,42 @@ function renderDashboardHtml(data: {
     .cfg-sec { border: 1px solid #2c2f33; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; background: #0a0a0a; }
     .cfg-sec legend { font-size: 11.5px; font-weight: 700; color: #a8c7fa; padding: 0 6px; }
     .cfg-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-    details.call { margin-bottom: 8px; border: 1px solid #2c2f33; border-radius: 12px; background: #000000; overflow: hidden; }
-    details.call.err { border-color: #7f1d1d; }
-    details.call.run { border-color: #a8c7fa; }
+    .log-controls { display: flex; gap: 8px; margin-bottom: 10px; }
+    #logFilter { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid #1e1e1e; background: #0a0a0a; color: #eaeaea; font-size: 13px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; outline: none; }
+    #logFilter:focus { border-color: #4da3ff; }
+    .table-wrap { width: 100%; overflow-x: auto; border: 1px solid #1e1e1e; border-radius: 8px; background: #000000; }
+    table.log-table, table.dev-table { width: 100%; border-collapse: collapse; table-layout: auto; min-width: 720px; }
+    table.log-table thead th, table.dev-table thead th { text-align: left; font-size: 11.5px; font-weight: 600; color: #6e6e6e; background: #0a0a0a; padding: 9px 12px; border-bottom: 1px solid #1e1e1e; white-space: nowrap; letter-spacing: 0.03em; }
+    table.log-table td, table.dev-table td { padding: 8px 12px; border-top: 1px solid #1e1e1e; font-size: 13px; vertical-align: middle; }
+    table.log-table tbody tr:first-child td, table.dev-table tbody tr:first-child td { border-top: none; }
+    tr.log-row { cursor: pointer; }
+    tr.log-row.row-ok td { background: #000000; }
+    tr.log-row.row-ok:hover td { background: #111111; }
+    tr.log-row.row-err td { background: #1a0709; }
+    tr.log-row.row-err:hover td { background: #2b0d11; }
+    tr.log-row.row-run td { background: #071426; }
+    tr.log-row.row-run:hover td { background: #0c203b; }
+    tr.detail-row td { padding: 0; background: #0a0a0a; border-top: 1px solid #1e1e1e; }
+    .col-status { width: 64px; white-space: nowrap; }
+    .col-tool { white-space: nowrap; }
+    .col-args { max-width: 340px; }
+    .col-sess { width: 88px; white-space: nowrap; }
+    th.col-dur, td.col-dur, th.col-spd, td.col-spd, th.col-time, td.col-time { text-align: right; white-space: nowrap; }
+    .chev { display: inline-block; width: 14px; color: #6e6e6e; font-size: 11px; }
+    .args-preview { display: inline-block; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b5b5b5; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; vertical-align: middle; }
+    .tag { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 4px; padding: 1px 7px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+    .tag-ok { color: #4ad664; background: #0c2e17; border: 1px solid #1d5c2f; }
+    .tag-err { color: #f87171; background: #320e13; border: 1px solid #662028; }
+    .tag-run { color: #4da3ff; background: #0d2138; border: 1px solid #1e4b7a; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .muted { color: #8a8a8a; }
     summary { display: flex; align-items: center; gap: 10px; padding: 11px 14px; cursor: pointer; list-style: none; }
     .badge { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 5px; }
     .badge.ok { background: #0e2b19; color: #6dd58c; }
     .badge.bad { background: #3b1412; color: #f2b8b5; }
     .badge.run { background: #0842a0; color: #d3e3fd; }
-    .tool { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; color: #f5f5f5; }
-    .meta { margin-left: auto; color: #a0a6ad; font-size: 12px; }
-    .payload { padding: 12px 14px; border-top: 1px solid #2c2f33; background: #0a0a0a; }
+    .tool { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13.5px; color: #eaeaea; }
+    .payload { padding: 12px 14px; background: #0a0a0a; }
     .lbl { font-size: 11px; text-transform: uppercase; color: #a0a6ad; margin: 6px 0 4px; }
     pre { margin: 0 0 10px; white-space: pre-wrap; word-break: break-word; font-size: 12px; color: #e2e8f0; max-height: 280px; overflow: auto; }
     .empty { color: #a0a6ad; font-size: 14px; }
@@ -1123,6 +1214,63 @@ function renderDashboardHtml(data: {
       }
     });
 
+    function fmtLocalTime(iso) {
+      if (!iso) return "Never";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return String(iso);
+      const pad = (n) => String(n).padStart(2, "0");
+      return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " +
+        pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+    }
+
+    function summarizeUa(ua) {
+      if (!ua) return "—";
+      if (/Dalvik|okhttp|Android/i.test(ua)) {
+        if (/Chrome\//i.test(ua)) return "Android Chrome";
+        if (/Firefox\//i.test(ua)) return "Android Firefox";
+        return "Android App";
+      }
+      if (/Edg\//i.test(ua)) return "Edge";
+      if (/Chrome\//i.test(ua)) return "Chrome";
+      if (/Firefox\//i.test(ua)) return "Firefox";
+      if (/Safari\//i.test(ua)) return "Safari";
+      return ua.slice(0, 28);
+    }
+
+    // Format log timestamps in browser local time & wire expandable table rows + filter
+    document.querySelectorAll("#logTbody td.col-time[data-utc]").forEach((td) => {
+      const utc = td.getAttribute("data-utc");
+      if (utc) td.textContent = fmtLocalTime(utc);
+    });
+    document.querySelectorAll("#logTbody tr.log-row").forEach((row) => {
+      row.addEventListener("click", () => {
+        const id = row.getAttribute("data-call-id");
+        const detail = document.querySelector('#logTbody tr.detail-row[data-detail-for="' + id + '"]');
+        const chev = row.querySelector(".chev");
+        if (!detail) return;
+        const open = detail.style.display !== "none";
+        detail.style.display = open ? "none" : "";
+        if (chev) chev.textContent = open ? "▸" : "▾";
+      });
+    });
+    const logFilter = document.getElementById("logFilter");
+    if (logFilter) {
+      logFilter.addEventListener("input", (e) => {
+        const q = String(e.target.value || "").trim().toLowerCase();
+        document.querySelectorAll("#logTbody tr.log-row").forEach((row) => {
+          const id = row.getAttribute("data-call-id");
+          const match = !q || (row.getAttribute("data-q") || "").includes(q);
+          row.style.display = match ? "" : "none";
+          if (!match) {
+            const detail = document.querySelector('#logTbody tr.detail-row[data-detail-for="' + id + '"]');
+            if (detail) detail.style.display = "none";
+            const chev = row.querySelector(".chev");
+            if (chev) chev.textContent = "▸";
+          }
+        });
+      });
+    }
+
     async function loadDevices() {
       try {
         const r = await fetch("${SPACE_WEB_PATH}/api/devices");
@@ -1133,13 +1281,25 @@ function renderDashboardHtml(data: {
           devicesList.innerHTML = '<span class="empty">No authorized devices.</span>';
           return;
         }
-        devicesList.innerHTML = devs.map((dev) => {
+        const devRows = devs.map((dev) => {
           const isCur = d.currentKeyId && dev.keyId === d.currentKeyId;
-          const badge = isCur ? '<span class="badge ok">CURRENT</span>' : '<button class="btn danger revoke-btn" data-key="' + escHtml(dev.keyId) + '" type="button">Revoke</button>';
-          return '<div class="mgmt-row"><div><strong>' + escHtml(dev.label || dev.keyId) + '</strong> <code class="mgmt-meta">' + escHtml(dev.keyId) + '</code>' +
-            (dev.createdAt ? '<div class="mgmt-meta">Added: ' + escHtml(dev.createdAt.replace("T", " ").slice(0, 19)) + 'Z</div>' : '') +
-            '</div><div>' + badge + '</div></div>';
+          const action = isCur ? '<span class="tag tag-ok">CURRENT</span>' : '<button class="btn danger revoke-btn" data-key="' + escHtml(dev.keyId) + '" type="button">Revoke</button>';
+          const lastTime = dev.lastLoginAt ? fmtLocalTime(dev.lastLoginAt) : "Never";
+          const lastIp = dev.lastLoginIp || "—";
+          const uaFull = dev.lastUserAgent || "";
+          const uaShort = summarizeUa(uaFull);
+          const countTxt = dev.loginCount ? (" (" + dev.loginCount + "×)") : "";
+          return '<tr>' +
+            '<td><strong>' + escHtml(dev.label || dev.keyId) + '</strong><div class="mono muted">' + escHtml(dev.keyId) + '</div></td>' +
+            '<td class="mono">' + escHtml(lastTime + countTxt) + '</td>' +
+            '<td class="mono">' + escHtml(lastIp) + '</td>' +
+            '<td class="muted" title="' + escHtml(uaFull) + '">' + escHtml(uaShort) + '</td>' +
+            '<td style="text-align:right;white-space:nowrap;">' + action + '</td>' +
+          '</tr>';
         }).join("");
+        devicesList.innerHTML = '<div class="table-wrap"><table class="dev-table"><thead><tr>' +
+          '<th>Device / Key ID</th><th>Last Login</th><th>Last IP</th><th>Client</th><th style="text-align:right;">Action</th>' +
+          '</tr></thead><tbody>' + devRows + '</tbody></table></div>';
         devicesList.querySelectorAll(".revoke-btn").forEach((btn) => {
           let revArmed = false;
           let revTimer = null;

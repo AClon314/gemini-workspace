@@ -3,12 +3,23 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
+export interface DeviceLoginMetadata {
+  ip?: string;
+  userAgent?: string;
+  origin?: string;
+}
+
 export interface AuthorizedDevice {
   keyId: string;
   label: string;
   publicKeyPem: string;
   createdAt: string;
   revoked?: boolean;
+  lastLoginAt?: string;
+  lastLoginIp?: string;
+  lastUserAgent?: string;
+  lastOrigin?: string;
+  loginCount?: number;
 }
 
 interface AuthorizedDevicesFile {
@@ -182,6 +193,7 @@ export class DeviceAuthManager {
     challengeId: string,
     keyId: string,
     signatureBase64: string,
+    meta?: DeviceLoginMetadata,
   ): DeviceSession | null {
     this.refreshDevicesIfNeeded();
     const now = Date.now();
@@ -221,6 +233,8 @@ export class DeviceAuthManager {
     }
     if (!ok) return null;
 
+    this.recordLoginAudit(device.keyId, meta);
+
     const token = `gt_${randomBytes(32).toString("base64url")}`;
     const session: DeviceSession = {
       token,
@@ -254,13 +268,60 @@ export class DeviceAuthManager {
     return this.sessions.get(token)?.keyId ?? null;
   }
 
-  listDevices(): Array<{ keyId: string; label: string; createdAt: string }> {
+  listDevices(): Array<{
+    keyId: string;
+    label: string;
+    createdAt: string;
+    lastLoginAt?: string;
+    lastLoginIp?: string;
+    lastUserAgent?: string;
+    lastOrigin?: string;
+    loginCount: number;
+  }> {
     this.refreshDevicesIfNeeded();
     return [...this.cachedDevices.values()].map((d) => ({
       keyId: d.keyId,
       label: d.label,
       createdAt: d.createdAt || (d as unknown as { addedAt?: string }).addedAt || "",
+      lastLoginAt: d.lastLoginAt,
+      lastLoginIp: d.lastLoginIp,
+      lastUserAgent: d.lastUserAgent,
+      lastOrigin: d.lastOrigin,
+      loginCount: typeof d.loginCount === "number" && Number.isFinite(d.loginCount) ? d.loginCount : 0,
     }));
+  }
+
+  private recordLoginAudit(keyId: string, meta?: DeviceLoginMetadata): void {
+    const nowIso = new Date().toISOString();
+    const ip = meta?.ip?.trim().slice(0, 80) || undefined;
+    const ua = meta?.userAgent?.trim().slice(0, 180) || undefined;
+    const origin = meta?.origin?.trim().slice(0, 120) || undefined;
+
+    const cached = this.cachedDevices.get(keyId);
+    if (cached) {
+      cached.lastLoginAt = nowIso;
+      if (ip) cached.lastLoginIp = ip;
+      if (ua) cached.lastUserAgent = ua;
+      if (origin) cached.lastOrigin = origin;
+      cached.loginCount = (typeof cached.loginCount === "number" ? cached.loginCount : 0) + 1;
+    }
+
+    try {
+      const current = loadDevicesFromDisk(this.filePath);
+      const target = current.find((d) => d.keyId === keyId);
+      if (!target) return;
+      target.lastLoginAt = nowIso;
+      if (ip) target.lastLoginIp = ip;
+      if (ua) target.lastUserAgent = ua;
+      if (origin) target.lastOrigin = origin;
+      target.loginCount = (typeof target.loginCount === "number" ? target.loginCount : 0) + 1;
+      mkdirSync(dirname(this.filePath), { recursive: true });
+      const payload: AuthorizedDevicesFile = { version: 1, devices: current };
+      writeFileSync(this.filePath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+      this.cachedMtimeMs = statSync(this.filePath).mtimeMs;
+    } catch {
+      // Best-effort audit persistence; never block login if disk write fails
+    }
   }
 
   revokeDevice(keyId: string): boolean {

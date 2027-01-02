@@ -32,10 +32,21 @@ describe("device-auth (SSH-style ECDSA P-256 public key)", () => {
       const payload = buildChallengeSigningPayload(ch.challengeId, ch.nonce, dev.keyId);
       const sig = sign("sha256", Buffer.from(payload, "utf8"), privateKey).toString("base64");
 
-      const sess = mgr.verifyChallenge(ch.challengeId, dev.keyId, sig);
+      const sess = mgr.verifyChallenge(ch.challengeId, dev.keyId, sig, {
+        ip: "172.22.2.2",
+        userAgent: "Mozilla/5.0 Chrome/131.0",
+        origin: "https://space.example.com",
+      });
       assert.ok(sess);
       assert.equal(sess.keyId, dev.keyId);
       assert.equal(mgr.validateSessionToken(sess.token), true);
+
+      // Verify last-login audit metadata is persisted and returned in listDevices()
+      const listed = mgr.listDevices().find((d) => d.keyId === dev.keyId);
+      assert.ok(listed?.lastLoginAt);
+      assert.equal(listed?.lastLoginIp, "172.22.2.2");
+      assert.equal(listed?.lastUserAgent, "Mozilla/5.0 Chrome/131.0");
+      assert.equal(listed?.loginCount, 1);
 
       // Replay of same challenge must fail
       assert.equal(mgr.verifyChallenge(ch.challengeId, dev.keyId, sig), null);
