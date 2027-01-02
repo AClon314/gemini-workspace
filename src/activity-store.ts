@@ -122,7 +122,6 @@ export class ActivityStore {
   private readonly listCallsByThreadStmt: StatementSync;
   private readonly listCallsByTurnStmt: StatementSync;
   private readonly listCallsAllStmt: StatementSync;
-  private readonly upsertBindingStmt: StatementSync;
   private readonly insertBindingIfUnboundStmt: StatementSync;
   private readonly listUnboundSinceIdStmt: StatementSync;
   private readonly listUnboundSinceTimeStmt: StatementSync;
@@ -220,18 +219,6 @@ export class ActivityStore {
        where c.created_at >= ?
        order by c.id desc
        limit ?`,
-    );
-    this.upsertBindingStmt = this.database.sqlite.prepare(
-      `insert into mcp_activity_bindings
-        (call_id, thread_key, thread_title, turn_hash, prompt_preview, source, bound_at)
-       values (?, ?, ?, ?, ?, ?, ?)
-       on conflict(call_id) do update set
-         thread_key = excluded.thread_key,
-         thread_title = excluded.thread_title,
-         turn_hash = excluded.turn_hash,
-         prompt_preview = excluded.prompt_preview,
-         source = excluded.source,
-         bound_at = excluded.bound_at`,
     );
     this.insertBindingIfUnboundStmt = this.database.sqlite.prepare(
       `insert or ignore into mcp_activity_bindings
@@ -599,56 +586,6 @@ export class ActivityStore {
       runningCount: Number(r.running_count ?? 0),
       lastCallAt: r.last_call_at,
     }));
-  }
-
-  bindCalls(
-    entries: Array<{
-      callId: number;
-      threadKey: string;
-      threadTitle: string;
-      turnHash: string;
-      promptPreview?: string;
-      source?: string;
-    }>,
-  ): TraceBinding[] {
-    const now = new Date().toISOString();
-    const saved: TraceBinding[] = [];
-    for (const raw of entries.slice(0, 50)) {
-      if (!Number.isInteger(raw.callId) || raw.callId <= 0) continue;
-      const threadKey = raw.threadKey.trim().slice(0, 120);
-      const threadTitle = raw.threadTitle.trim().slice(0, 160) || threadKey;
-      const turnHash = raw.turnHash.trim().slice(0, 80);
-      if (!threadKey || !turnHash) continue;
-      const promptPreview = (raw.promptPreview ?? "").trim().slice(0, 200);
-      const source = (raw.source ?? "android").trim().slice(0, 32) || "android";
-
-      this.upsertBindingStmt.run(
-        raw.callId,
-        threadKey,
-        threadTitle,
-        turnHash,
-        promptPreview,
-        source,
-        now,
-      );
-      saved.push({
-        callId: raw.callId,
-        threadKey,
-        threadTitle,
-        turnHash,
-        promptPreview,
-        source,
-        boundAt: now,
-      });
-    }
-    if (saved.length > 0) {
-      this.touchActiveTurns(now);
-      this.publish({
-        type: "binding.updated",
-        bindings: saved,
-      });
-    }
-    return saved;
   }
 
   getActiveTurn(deviceKeyId?: string): TurnLifecycleState | null {

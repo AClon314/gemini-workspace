@@ -27,6 +27,15 @@ describe("ActivityStore retention and client window", () => {
         durationMs: 10,
         isError: false,
       });
+      store.startTurn({
+        deviceKeyId: "dev-retention",
+        threadKey: "th_recent",
+        threadTitle: "Recent",
+        turnHash: "t_1",
+        sinceCallId: 0,
+      });
+      store.endTurn({ deviceKeyId: "dev-retention", turnHash: "t_1" });
+
       const mid = store.recordCall({
         mcpSessionId: "s-mid",
         tool: "edit_file",
@@ -35,6 +44,15 @@ describe("ActivityStore retention and client window", () => {
         durationMs: 12,
         isError: false,
       });
+      store.startTurn({
+        deviceKeyId: "dev-retention",
+        threadKey: "th_mid",
+        threadTitle: "Mid",
+        turnHash: "t_2",
+        sinceCallId: recent.id,
+      });
+      store.endTurn({ deviceKeyId: "dev-retention", turnHash: "t_2" });
+
       const old = store.recordCall({
         mcpSessionId: "s-old",
         tool: "run_command",
@@ -43,12 +61,14 @@ describe("ActivityStore retention and client window", () => {
         durationMs: 15,
         isError: false,
       });
-
-      store.bindCalls([
-        { callId: recent.id, threadKey: "th_recent", threadTitle: "Recent", turnHash: "t_1" },
-        { callId: mid.id, threadKey: "th_mid", threadTitle: "Mid", turnHash: "t_2" },
-        { callId: old.id, threadKey: "th_old", threadTitle: "Old", turnHash: "t_3" },
-      ]);
+      store.startTurn({
+        deviceKeyId: "dev-retention",
+        threadKey: "th_old",
+        threadTitle: "Old",
+        turnHash: "t_3",
+        sinceCallId: mid.id,
+      });
+      store.endTurn({ deviceKeyId: "dev-retention", turnHash: "t_3" });
 
       // Backdate timestamps directly in SQLite to simulate 3d, 15d, and 45d old records
       const db = openDatabase(dir);

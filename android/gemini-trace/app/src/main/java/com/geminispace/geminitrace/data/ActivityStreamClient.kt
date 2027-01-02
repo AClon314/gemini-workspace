@@ -184,37 +184,6 @@ class ActivityStreamClient(
             }
         }
 
-    fun submitBindings(config: GeminiTraceConfig, bindings: List<TraceBinding>) {
-        if (bindings.isEmpty()) return
-        // Optimistic local state update for instant Turn/Thread scoping
-        applyBindingsLocally(bindings)
-        val baseUrl = config.normalizedServerUrl
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                val token = resolveBearerTokenSync(config)
-                val payload = JSONObject().apply {
-                    val arr = JSONArray()
-                    for (b in bindings.take(50)) {
-                        arr.put(b.toJson())
-                    }
-                    put("bindings", arr)
-                }.toString()
-                val conn = SmartHttp.openConnection("$baseUrl/web/api/bindings", config.allowInsecureHttp).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 8_000
-                    readTimeout = 8_000
-                    setRequestProperty("Authorization", "Bearer $token")
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                }
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                stream?.use { it.readBytes() }
-            }
-        }
-    }
-
     fun reportTurnLifecycle(
         config: GeminiTraceConfig,
         event: String,

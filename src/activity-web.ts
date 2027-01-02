@@ -137,7 +137,7 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     res.redirect(303, `${SPACE_WEB_PATH}/`);
   });
 
-  router.options(["/api/calls", "/api/events", "/api/bindings", "/api/turn", "/api/kill-all", "/api/mcp/inspect", "/api/devices", "/api/devices/revoke", "/api/devices/pair-code", "/api/prune", "/api/auth/challenge", "/api/auth/verify", "/api/auth/pair"], (req, res) => {
+  router.options(["/api/calls", "/api/events", "/api/turn", "/api/kill-all", "/api/mcp/inspect", "/api/devices", "/api/devices/revoke", "/api/devices/pair-code", "/api/prune", "/api/auth/challenge", "/api/auth/verify", "/api/auth/pair"], (req, res) => {
     if (!checkApiOrigin(req, res)) return;
     res.status(204).end();
   });
@@ -270,46 +270,6 @@ export function createActivityWebRouter(options: ActivityWebOptions): Router {
     }
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.status(200).send(jsonBuf);
-  });
-
-  router.post("/api/bindings", (req, res) => {
-    if (!checkApiOrigin(req, res)) return;
-    if (!checkApiAuth(req, res)) return;
-    res.setHeader("Deprecation", "true");
-
-    const body = req.body as {
-      bindings?: Array<{
-        callId?: unknown;
-        threadKey?: unknown;
-        threadTitle?: unknown;
-        turnHash?: unknown;
-        promptPreview?: unknown;
-        source?: unknown;
-      }>;
-    } | undefined;
-    const rawList = Array.isArray(body?.bindings) ? body.bindings : [];
-    const normalized = rawList
-      .filter((item): item is NonNullable<typeof item> => Boolean(item && typeof item === "object"))
-      .map((item) => ({
-        callId: typeof item.callId === "number" ? item.callId : Number.NaN,
-        threadKey: typeof item.threadKey === "string" ? item.threadKey : "",
-        threadTitle: typeof item.threadTitle === "string" ? item.threadTitle : "",
-        turnHash: typeof item.turnHash === "string" ? item.turnHash : "",
-        promptPreview: typeof item.promptPreview === "string" ? item.promptPreview : "",
-        source: typeof item.source === "string" ? item.source : "android",
-      }));
-
-    if (normalized.length === 0) {
-      res.status(400).json({ error: "Provide a non-empty bindings array." });
-      return;
-    }
-
-    const saved = activity.bindCalls(normalized);
-    res.json({
-      ok: true,
-      bound: saved.length,
-      threads: activity.listThreads(),
-    });
   });
 
   router.post("/api/turn", (req, res) => {

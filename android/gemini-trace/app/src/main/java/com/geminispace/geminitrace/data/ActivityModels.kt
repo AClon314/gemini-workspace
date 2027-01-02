@@ -29,15 +29,6 @@ data class TraceBinding(
     val source: String = "android",
     val boundAt: String = "",
 ) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("callId", callId)
-        put("threadKey", threadKey)
-        put("threadTitle", threadTitle)
-        put("turnHash", turnHash)
-        put("promptPreview", promptPreview)
-        put("source", source)
-    }
-
     companion object {
         fun fromJson(obj: JSONObject?): TraceBinding? {
             if (obj == null) return null
